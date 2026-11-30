@@ -31,6 +31,7 @@ struct Offsets {
     u32 GetAlolaTimeZone;            // Field::EvTime::GetAlolaTimeZone(GameData const*)
     u32 MyItem_GetItemNum;           // Savedata::MyItem::GetItemNum(u16) const
     u32 PokeSet_SetupMons;           // unnamed: fills one PokeSet entry (species/level/form) from a slot
+    u32 PokeSet_SelectSlots;         // selects a four-byte slot and calls SetupMons
     u32 InitialSpec_Normalize;       // unnamed pml: resolves random PID / shiny mode of an InitialSpec
     u32 nngxGetPhysicalAddr;         // nngxGetPhysicalAddr(va) -> pa (0 if outside the device block)
     u32 Core_IsRare;                 // pml::pokepara::CoreParam::IsRare() const
@@ -77,6 +78,8 @@ struct Offsets {
     u32 Core_IsNull;
     u32 Core_IsEgg;
     u32 PokeTool_GetSimpleParam;
+    u32 EventWork_CheckEventFlag;
+    u32 BinLinker_GetDataSize;
 };
 
 // Ultra Moon v1.0 with Expansion 1.42 and Dynamic Randomizer v0.2.
@@ -96,6 +99,7 @@ static const Offsets kUSUM_Expansion_1_0 = {
     0x003A50F0, // GetAlolaTimeZone
     0x004C4AA4, // MyItem_GetItemNum
     0x003A7178, // PokeSet_SetupMons
+    0x003A6FCC, // PokeSet_SelectSlots
     0x00320528, // InitialSpec_Normalize
     0x00279EA0, // nngxGetPhysicalAddr
     0x003232D0, // Core_IsRare
@@ -141,6 +145,8 @@ static const Offsets kUSUM_Expansion_1_0 = {
     0x004AEE38, // Core_IsNull
     0x004AEDE0, // Core_IsEgg
     0x00441AF0, // PokeTool_GetSimpleParam
+    0x004BB1F8, // EventWork_CheckEventFlag
+    0x004B3840, // BinLinker_GetDataSize
 };
 
 } // namespace OWE

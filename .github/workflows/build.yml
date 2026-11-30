@@ -20,7 +20,7 @@ jobs:
           apt-get install -y --no-install-recommends git python3 g++
       - name: Check species selection and follower movement
         run: |
-          g++ -std=c++17 -fsyntax-only tests/expansion_species.cpp tests/encounter_identity.cpp
+          g++ -std=c++17 -fsyntax-only tests/expansion_species.cpp tests/encounter_identity.cpp tests/search_encounter.cpp
           g++ -std=c++17 -Wall -Wextra -Werror tests/follower_trail.cpp -o /tmp/owe-follower-test
           /tmp/owe-follower-test
       - name: Build the pinned plugin framework

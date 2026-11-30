@@ -12,6 +12,7 @@ constexpr bool checkSetup(bool touching, bool primary, bool shiny, uint32_t init
         [&](uint16_t *actual) {
             ++calls;
             observedSlot = *actual;
+            if (touching && primary) maxLevel = 100; // a level modifier on the temporary roll
             entry[0] = 55; // simulate v0.2 selecting a different species
             entry[4] = 10;
             entry[5] = 0;
@@ -37,3 +38,16 @@ static_assert(checkSetup(true, true, true, 20), "shiny primary and level increas
 static_assert(checkSetup(true, true, false, 90), "ordinary primary and preserved maximum");
 static_assert(checkSetup(true, false, true, 20), "additional opponents use the game's setup");
 static_assert(checkSetup(false, true, true, 20), "normal encounter retains v0.2 roll");
+
+constexpr bool checkTouchSlots() {
+    uint32_t area[10]{}, slots[10]{};
+    for (unsigned i = 0; i < 10; ++i)
+        area[i] = (i << 16) | (i % 2 ? 25u : 0u);
+    OWE::MakeTouchSlots(area, slots, {1025, 3, 15, true});
+    for (unsigned i = 0; i < 10; ++i) {
+        if (slots[i] != ((i << 16) | (3u << 11) | 1025u)) return false;
+        if (area[i] != ((i << 16) | (i % 2 ? 25u : 0u))) return false;
+    }
+    return true;
+}
+static_assert(checkTouchSlots(), "an empty or edited static slot still produces the visible species");

@@ -7,6 +7,7 @@
 #include <cmath>
 #include "GameOffsets.hpp"
 #include "ExpansionGuard.hpp"
+#include "SearchEncounter.hpp"
 #include "ExpansionSpecies.hpp"
 #include "EncounterIdentity.hpp"
 #include "FollowerTrail.hpp"
@@ -89,13 +90,50 @@ static const u8 *GetTable(int idx) {
     return Call<const u8 *>(O->BinLinker_GetData, acc, (u32)idx);
 }
 
-static bool RollEncounter(int idx, Rolled &out) {
+static bool SearchAllowsGrass(void *gm, u8 *eventWork, int table, bool refresh) {
+    if (!g_encSelf || table < 0) return false;
+    u8 *field = *reinterpret_cast<u8 **>(g_encSelf);
+    if (!field) return false;
+    u8 *location = *reinterpret_cast<u8 **>(field + 0x78);
+    u8 *resources = *reinterpret_cast<u8 **>(static_cast<u8 *>(gm) + 0x30);
+    if (!location || !resources) return false;
+    const u16 zone = *reinterpret_cast<u16 *>(location + 4);
+    static u8 *lastResources = nullptr;
+    static u16 lastZone = 0;
+    static int lastTable = -1;
+    static u32 lastFrame = 0;
+    static bool allowed = false;
+    if (!refresh && resources == lastResources && zone == lastZone && table == lastTable
+        && g_frame - lastFrame < 30) return allowed;
+    void *linker = resources + 0x30;
+    const u8 *archive = Call<const u8 *>(O->BinLinker_GetData, linker, 19u);
+    const u32 size = Call<u32>(O->BinLinker_GetDataSize, linker, 19u);
+    allowed = OrdinaryGrassAllowed(archive, size, zone, table, [&](u16 flag) {
+        return Call<bool>(O->EventWork_CheckEventFlag, eventWork, flag);
+    });
+    lastResources = resources;
+    lastZone = zone;
+    lastTable = table;
+    lastFrame = g_frame;
+    return allowed;
+}
+
+static void *WildEncounterGameData(int table, bool refresh = false) {
+    // FieldRo::EncountCheck requires event flag 0xFF1 even for a forced battle.
+    void *gm = Call<void *>(O->GameManager_GetInstance);
+    if (!gm) return nullptr;
+    u8 *gameData = *(u8 **)((u8 *)gm + 0x24);
+    if (!gameData) return nullptr;
+    u8 *playerData = *(u8 **)(gameData + 4);
+    if (!playerData || !Call<bool>(O->EventWork_CheckEventFlag, playerData + 0x15D8, (u16)0xFF1))
+        return nullptr;
+    if (!SearchAllowsGrass(gm, playerData + 0x15D8, table, refresh)) return nullptr;
+    return gameData;
+}
+
+static bool RollEncounter(void *gameData, int idx, Rolled &out) {
     const u8 *t = GetTable(idx);
     if (!t || t[0] >= 9) return false;
-    void *gm = Call<void *>(O->GameManager_GetInstance);
-    if (!gm) return false;
-    void *gameData = *(void **)((u32)gm + 0x24);
-    if (!gameData) return false;
     int tz = Call<int>(O->GetAlolaTimeZone, gameData);
     const u8 *d = (tz == 0 || tz == 1 || tz == 2) ? t + 4 : t + 0x168;   // day / night table
     u8 minLv = d[0], maxLv = d[1];
@@ -675,7 +713,7 @@ static void UpdateWander(Spawn &s, void *root, float px, float pz) {
 static bool   g_forcing = false;        // inside our forced EncountCheck call
 static Rolled g_forceMon{};
 
-static Hook g_hkCheck, g_hkFrame, g_hkSetupMons, g_hkPhys;
+static Hook g_hkCheck, g_hkFrame, g_hkSetupMons, g_hkSelectSlots, g_hkPhys;
 // nngxGetPhysicalAddr(va): the game's VA->PA for GPU buffers only knows its own device block.
 static u32 PhysAddrHook(u32 va) {
     u32 pa = HookContext::GetCurrent().OriginalFunction<u32>(va);
@@ -691,15 +729,30 @@ static u32 PhysAddrHook(u32 va) {
 static u32 EncountCheckHook(void *self, u32 force, u32 idx, u32 attr) {
     g_encSelf = self;
     if (idx < 0x100) { g_curTable = (int)idx; g_curTableFrame = g_frame; g_dbg.lastTable = (int)idx; }
-    if (g_cfg.enabled && !force) {
-        if (g_battlePending && (int)idx == g_battleTable) return 0;
+    if (g_cfg.enabled && !force && idx < 0x100) {
+        bool replacement = g_battlePending && (int)idx == g_battleTable;
         for (const auto &s : g_spawns) {
             if (!s.follower && s.shown && s.table == (int)idx &&
-                (s.state == SpawnState::Idle || s.state == SpawnState::Appear))
-                return 0;
+                (s.state == SpawnState::Idle || s.state == SpawnState::Appear)) {
+                replacement = true;
+                break;
+            }
         }
+        if (replacement && WildEncounterGameData((int)idx, true)) return 0;
     }
     return HookContext::GetCurrent().OriginalFunction<u32>(self, force, idx, attr);
+}
+
+static u32 SelectSlotsHook(u8 *pokeSet, const u32 *area, u32 minLv, u32 maxLv) {
+    // Normal grass has ten choices and one opponent per choice. Keep the
+    // original table available to the game for SOS and later encounters.
+    if (g_forcing && pokeSet && area && *(u32 *)(pokeSet + 0x1dc) == 10
+        && *(u32 *)(pokeSet + 0x1e0) == 1 && *(u32 *)(pokeSet + 0x1d8) == 1) {
+        u32 slots[10];
+        MakeTouchSlots(area, slots, g_forceMon);
+        return HookContext::GetCurrent().OriginalFunction<u32>(pokeSet, slots, minLv, maxLv);
+    }
+    return HookContext::GetCurrent().OriginalFunction<u32>(pokeSet, area, minLv, maxLv);
 }
 
 // SetupMons reads the packed species/form as a halfword. v0.2 rolls a species again
@@ -714,7 +767,7 @@ static void SetupMonsHook(void *pokeSet, u8 *entry, u32 *maxLv, u16 *slot, u32 a
 
 static bool TriggerBattle(const Rolled &mon, int table) {
     u32 fr = Owe::FieldRoBase();
-    if (!g_encSelf || !fr || table < 0) return false;
+    if (!g_encSelf || !fr || table < 0 || !WildEncounterGameData(table, true)) return false;
     g_forceMon = mon;
     g_forcing = true;
     u32 ok = Call<u32>(fr + O->FR_EncountCheck, g_encSelf, 1u, (u32)table, 0xFFFFu);
@@ -767,7 +820,12 @@ static void Update(void *evCheck) {
         return;
     }
     int active = 0;
-    for (auto &s : g_spawns) if (s.state != SpawnState::Free) active++;
+    bool hasWild = false;
+    for (const auto &s : g_spawns) {
+        if (s.state == SpawnState::Free) continue;
+        ++active;
+        if (!s.follower && s.state != SpawnState::Dying) hasWild = true;
+    }
     g_dbg.active = active;
 
     if (!g_cfg.enabled) {
@@ -838,10 +896,17 @@ static void Update(void *evCheck) {
     if (g_curTableFrame != tblSeenFrame) { tblSeenFrame = g_curTableFrame; tblX = px; tblZ = pz; }
     else if (inGrass && g_curTable >= 0 && (px - tblX) * (px - tblX) + (pz - tblZ) * (pz - tblZ) < 50.0f * 50.0f)
         { g_curTableFrame = g_frame; tblSeenFrame = g_frame; }
-    bool canSpawn = inGrass && g_curTable >= 0 && (g_frame - g_curTableFrame) < 30 * 60;
+    bool wantWild = g_curTable >= 0 && (g_cfg.debugForceSpawn ||
+        (inGrass && (g_frame - g_curTableFrame) < 30 * 60));
+    void *wildGameData = (wantWild || hasWild) ? WildEncounterGameData(g_curTable) : nullptr;
+    bool canSpawn = wantWild && wildGameData;
+    if (wantWild && !wildGameData && g_cfg.debugForceSpawn) {
+        g_cfg.debugForceSpawn = false;
+        snprintf(g_dbg.msg, sizeof(g_dbg.msg), "ordinary grass encounters unavailable");
+    }
     FollowerPoint followerTarget{};
     const bool wantFollower = PartyFollowerTarget(root, px, py, pz, followerTarget);
-    if (!(canSpawn || g_cfg.debugForceSpawn || wantFollower) && !active) return;
+    if (!(canSpawn || wantFollower) && !active) return;
     if (!FactoryReady(fr)) return;
     if (wantFollower && StartPartyFollower(followerTarget, active)) ++active;
 
@@ -849,7 +914,8 @@ static void Update(void *evCheck) {
     for (int i = 0; i < kMaxSpawns; i++) {
         Spawn &s = g_spawns[i];
         if (s.state == SpawnState::Free || s.state == SpawnState::Dying) continue;
-        if (s.follower && (!wantFollower || !SameAppearance(s.partyIdentity, g_partyLead))) {
+        if ((!s.follower && !wildGameData) ||
+            (s.follower && (!wantFollower || !SameAppearance(s.partyIdentity, g_partyLead)))) {
             Despawn(s);
             continue;
         }
@@ -934,9 +1000,7 @@ static void Update(void *evCheck) {
 
     // -- spawn new ones (only for the patch the player is standing in)
     static u32 nextSpawnFrame = 0;
-    bool wantScan = inGrass && g_curTable >= 0 && (g_frame - g_curTableFrame) < 30 * 60;
-    if (g_cfg.debugForceSpawn) { wantScan = g_curTable >= 0; }
-    if (!wantScan) return;
+    if (!canSpawn) return;
     if (!g_gridN || g_frame - g_gridFrame > 45) ScanPatch(root, px, py, pz);
     g_dbg.patchCells = g_patchCells;
     // How many Pokemon this patch shows: small patches 1-2, larger ones 2-3 (re-rolled when the
@@ -963,7 +1027,7 @@ static void Update(void *evCheck) {
         for (auto &s : g_spawns) {
             if (s.state != SpawnState::Free) continue;
             Rolled mon; float x, y, z;
-            if (!RollEncounter(g_curTable, mon)) { snprintf(g_dbg.msg, sizeof(g_dbg.msg), "roll failed tbl %d", g_curTable); break; }
+            if (!RollEncounter(wildGameData, g_curTable, mon)) { snprintf(g_dbg.msg, sizeof(g_dbg.msg), "roll failed tbl %d", g_curTable); break; }
             if (!PickSpawnPoint(px, pz, x, y, z)) { snprintf(g_dbg.msg, sizeof(g_dbg.msg), "no spawn point"); break; }
             if (g_cfg.debugNearSpawn) { x = px + (&s - g_spawns) * 200.0f; z = pz - 150.0f; y = py; }
             if (StartSpawn(s, mon, g_curTable, x, y, z))
@@ -1084,6 +1148,7 @@ bool Owe::Init(u64 tid, u16 version) {
     g_cfg.cries = false;
 
     if (!EnableHook(g_hkSetupMons, O->PokeSet_SetupMons, (u32)SetupMonsHook, "encounter identity")
+            || !EnableHook(g_hkSelectSlots, O->PokeSet_SelectSlots, (u32)SelectSlotsHook, "touch battle slots")
             || !EnableHook(g_hkPhys, O->nngxGetPhysicalAddr, (u32)PhysAddrHook, "model memory")
             || !EnableHook(g_hkDispose, O->RoManager_DisposeModule, (u32)DisposeModuleHook, "module unload")
             || !EnableHook(g_hkStart, O->RoManager_StartModule, (u32)StartModuleHook, "module start")) {
@@ -1106,6 +1171,7 @@ void Owe::Shutdown() {
     }
     g_hkDispose.Disable();
     g_hkSetupMons.Disable();
+    g_hkSelectSlots.Disable();
     g_hkPhys.Disable();
     Camera_Shutdown();
     Icons_Disable();

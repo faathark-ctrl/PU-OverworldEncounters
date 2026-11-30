@@ -16,13 +16,14 @@ Paket `ultra_moon_1e982.zip` berisi `Gen7FieldFollower.3gx` untuk judul yang sam
 ## Perilaku spawn
 
 - Pool default mencakup 1.024 spesies bentuk dasar dari Gen 1–9, termasuk Pokémon asal Galar dan Paldea. Pool mengikuti ID v0.2, yaitu 1–1023 dan 1025. Terapagos (#1024) dilewati. Bentuk regional alternatif belum masuk pool. Opsi **Species pool: 1-807** membatasi spawn baru ke ID awal.
-- Spesies dipilih ketika Pokémon muncul. Tabel rumput lokal menentukan rentang level. Sentuhan membawa identitas spawn ke pembuatan encounter, termasuk spesies, bentuk, level, dan status shiny yang dipilih.
+- Spesies dipilih ketika Pokémon muncul. Tabel rumput lokal menentukan rentang level. Saat disentuh, game memakai spesies, bentuk, level, dan status shiny spawn. Slot spesies pk3DS boleh kosong. Plugin memasok sepuluh pilihan sementara untuk battle itu, sehingga tabel area tetap utuh.
+- Spawn liar dimulai setelah cerita membuka encounter liar. Follower bisa tampil lebih awal. Jika Pokémon Search sedang menawarkan encounter khusus di petak tersebut, game tetap menangani encounter itu.
 - Default memakai dua slot model 3D untuk satu follower dan satu Pokémon liar, dengan suara Pokémon dimatikan. Batas satu slot memprioritaskan Pokémon liar. Tiga slot tersedia jika memori game mencukupi.
 - Mode 2D opsional membutuhkan `owe_icons.bin` di samping plugin. Buat dari RomFS Expansion sendiri dengan `python tools/make_icons.py "path/to/romfs/a/0/6/2" owe_icons.bin`. Mode 3D langsung memakai arsip model game.
 
 ## Verifikasi
 
-Pemeriksaan offline mencocokkan 40 lokasi di executable, 16 lokasi di FieldRo, relokasi stub loader, dua bagian patch v0.2, dan tiga rangkaian instruksi pembuatan Pokémon battle. Sebanyak 33 lokasi executable bertepatan dengan ekspor bernama dari `static.crs`. Audit RomFS memeriksa rekaman personal dan header komponen model untuk 1.025 spesies serta mendekode 1.508 ikon. Uji pool mencakup seluruh indeks dan batas di luar rentang.
+Pemeriksaan offline mencocokkan 43 lokasi di executable, 16 lokasi di FieldRo, relokasi stub loader, dua bagian patch v0.2, syarat encounter dari cerita dan Pokémon Search, serta lima rangkaian instruksi untuk pemilihan slot dan pembuatan Pokémon battle. Sebanyak 35 lokasi executable bertepatan dengan ekspor bernama dari `static.crs`. Audit RomFS memeriksa rekaman personal dan header komponen model untuk 1.025 spesies serta mendekode 1.508 ikon. Uji pool mencakup seluruh indeks dan batas di luar rentang.
 
 Uji C++ mencakup lawan pertama setelah randomisasi ulang, lawan tambahan, kondisi shiny dan biasa, serta pergerakan follower. Azahar Windows 2127.1 memuat plugin dengan overlay v0.2 dan membaca 1.508 ikon dari file opsional. Pada profil uji terpisah, executable Expansion tanpa v0.2 memicu penolakan sebelum pemasangan hook.
 
@@ -33,7 +34,7 @@ Kecocokan visual saat battle, perilaku follower, animasi, pergantian area, FPS, 
 Build membutuhkan devkitARM, libctru, Git, Bash, dan Python 3. Framework dibangun dari commit yang dipin di `scripts/get_ctrpf.sh`.
 
 ```sh
-c++ -std=c++17 -fsyntax-only tests/expansion_species.cpp tests/encounter_identity.cpp
+c++ -std=c++17 -fsyntax-only tests/expansion_species.cpp tests/encounter_identity.cpp tests/search_encounter.cpp
 c++ -std=c++17 tests/follower_trail.cpp -o /tmp/owe-follower-test && /tmp/owe-follower-test
 bash scripts/get_ctrpf.sh
 bash plugin/build.sh

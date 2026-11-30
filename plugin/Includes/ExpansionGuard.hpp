@@ -28,6 +28,7 @@ static constexpr ExpectedCode kExpansionStatic[] = {
     OWE_SIGNATURE(GetAlolaTimeZone, 0xD66BAFAFu),
     OWE_SIGNATURE(MyItem_GetItemNum, 0x653A9C91u),
     OWE_SIGNATURE(PokeSet_SetupMons, 0xE4D2A88Bu),
+    OWE_SIGNATURE(PokeSet_SelectSlots, 0xCA66FFBEu),
     OWE_SIGNATURE(InitialSpec_Normalize, 0xD7CE63F0u),
     OWE_SIGNATURE(nngxGetPhysicalAddr, 0x98953887u),
     OWE_SIGNATURE(Core_IsRare, 0xDE29B023u),
@@ -53,6 +54,8 @@ static constexpr ExpectedCode kExpansionStatic[] = {
     OWE_SIGNATURE(Core_IsNull, 0x7DFBD7A2u),
     OWE_SIGNATURE(Core_IsEgg, 0xDE29B023u),
     OWE_SIGNATURE(PokeTool_GetSimpleParam, 0x4DDBD174u),
+    OWE_SIGNATURE(EventWork_CheckEventFlag, 0x19D4E6A6u),
+    OWE_SIGNATURE(BinLinker_GetDataSize, 0x0D72DCEDu),
 };
 
 static constexpr ExpectedCode kExpansionField[] = {
@@ -102,11 +105,15 @@ static bool MatchExpansionCode(const ExpectedCode (&entries)[N], u32 base) {
 
 static bool MatchV02() {
     return MatchWords(0x003A7328, 1, 0x0ACA7A7Bu, "v0.2 encounter branch")
-        && MatchWords(0x005B9A20, 15, 0x99A694C9u, "v0.2 species selection");
+        && MatchWords(0x005B9A20, 15, 0x99A694C9u, "v0.2 species selection")
+        && MatchWords(0x00393D28, 20, 0x47D34E24u, "search area, table and flag")
+        && MatchWords(0x00393DC4, 16, 0x89759773u, "search encounter chance");
 }
 
 static bool MatchBattleLayout() {
-    return MatchWords(0x004BAD6C, 11, 0xD0E1711Fu, "encounter identity transfer")
+    return MatchWords(0x003A73A0, 15, 0xA10CB872u, "normal encounter slot count and stride")
+        && MatchWords(0x003A7064, 5, 0x4AA6B221u, "native empty slot check")
+        && MatchWords(0x004BAD6C, 11, 0xD0E1711Fu, "encounter identity transfer")
         && MatchWords(0x004BADE8, 22, 0xDFDD11DFu, "encounter shiny mode")
         && MatchWords(0x00320620, 18, 0xF3257E97u, "PID normalization");
 }

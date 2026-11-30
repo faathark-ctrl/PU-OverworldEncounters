@@ -64,6 +64,22 @@ def verify(executable, romfs):
     module, segment, position, relocation = fieldro_stubs(crs)[offsets["Static_FieldRoStubWord"]]
     if (module, relocation, segments[segment][0] + position) != ("FieldRo", 2, offsets["FR_StubTarget"]):
         raise ValueError("FieldRo stub import target differs")
+    # The native encounter check fetches EventWork from GameData, reads 0xFF1
+    # through its named getter, and returns false if the flag is not set.
+    encounter = offsets["FR_EncountCheck"]
+    getter = offsets["EventWork_CheckEventFlag"]
+    for address, count, signature in [(0x393D28, 20, 0x47D34E24), (0x393DC4, 16, 0x89759773)]:
+        if fingerprint(raw, address - CODE_BASE, count) != signature:
+            raise ValueError("native Pokemon Search encounter record layout differs")
+    if fingerprint(relocated, encounter + 0x150, 17) != 0x04E7AFAD:
+        raise ValueError("FieldRo search archive or map lookup differs")
+    print("Pokemon Search zone, table, event flag and encounter chance matched.")
+    if (fingerprint(relocated, encounter + 0x44, 10) != 0xA21CE43E
+            or struct.unpack_from("<I", relocated, encounter + 0x284)[0] != 0xFF1
+            or struct.unpack_from("<I", relocated, 0x510)[0] != getter
+            or symbols.get("_ZNK5Field9EventWork14CheckEventFlagEt") != getter):
+        raise ValueError("native wild encounter permission gate differs")
+    print("Native wild encounter permission flag and its named getter matched.")
     patch_checks = re.findall(r'MatchWords\((0x[0-9A-F]+), (\d+), (0x[0-9A-F]+)u, "v0\.2', guard)
     if len(patch_checks) != 2:
         raise ValueError("missing v0.2 checks")
@@ -72,12 +88,12 @@ def verify(executable, romfs):
             raise ValueError("v0.2 patch fingerprint differs")
     battle = guard.split("static bool MatchBattleLayout()", 1)[1].split("}", 1)[0]
     checks = re.findall(r'MatchWords\((0x[0-9A-F]+), (\d+), (0x[0-9A-F]+)u', battle)
-    if len(checks) != 3:
+    if len(checks) != 5:
         raise ValueError("missing encounter identity checks")
     for address, count, expected in checks:
         if fingerprint(raw, int(address, 16) - CODE_BASE, int(count)) != int(expected, 16):
             raise ValueError("native encounter identity or shiny instruction fingerprint differs")
-    print("FieldRo stub, v0.2 patch, three battle hand-off checks and all three file hashes matched.")
+    print("FieldRo stub, v0.2 patch, five battle hand-off checks and all three file hashes matched.")
 
 
 if __name__ == "__main__":
