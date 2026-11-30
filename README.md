@@ -25,7 +25,18 @@ Paket `ultra_moon_1e982.zip` berisi `Gen7FieldFollower.3gx` untuk judul yang sam
 
 Pemeriksaan offline mencocokkan 43 lokasi di executable, 16 lokasi di FieldRo, relokasi stub loader, dua bagian patch v0.2, syarat encounter dari cerita dan Pokémon Search, serta lima rangkaian instruksi untuk pemilihan slot dan pembuatan Pokémon battle. Sebanyak 35 lokasi executable bertepatan dengan ekspor bernama dari `static.crs`. Audit RomFS memeriksa rekaman personal dan header komponen model untuk 1.025 spesies serta mendekode 1.508 ikon. Uji pool mencakup seluruh indeks dan batas di luar rentang.
 
-Uji C++ mencakup lawan pertama setelah randomisasi ulang, lawan tambahan, kondisi shiny dan biasa, serta pergerakan follower. Azahar Windows 2127.1 memuat plugin dengan overlay v0.2 dan membaca 1.508 ikon dari file opsional. Pada profil uji terpisah, executable Expansion tanpa v0.2 memicu penolakan sebelum pemasangan hook.
+Uji C++ mencakup pemilihan dari slot kosong, prioritas Pokémon Search, lawan tambahan, kondisi shiny dan biasa, serta pergerakan follower. Azahar Windows 2127.1 memuat plugin dengan overlay v0.2 dan membaca 1.508 ikon dari file opsional. Executable Expansion tanpa v0.2 memicu penolakan sebelum pemasangan hook. Pada checkpoint sebelum encounter liar dibuka, model Rowlet shiny dari tim mengikuti pemain dan heap model dilepas saat battle cerita dimulai.
+
+Di rumput Route 1 setelah tutorial, dua build diagnostik memilih spesies dan status shiny tertentu agar kedua kondisi bisa diulang. Saat battle sentuhan berlangsung, probe membaca lawan dari party yang baru dibuat game.
+
+| Spawn di overworld | Lawan yang dibuat game |
+| --- | --- |
+| Grookey #810, bentuk 0, level 2, biasa | Grookey #810, bentuk 0, level 2, biasa |
+| Sprigatito #906, bentuk 0, level 3, shiny | Sprigatito #906, bentuk 0, level 3, shiny |
+
+Pada kedua pengujian, game menerima battle dan plugin melepaskan blok memori model sebesar 7,44 MiB sebelum battle. File 3GX dari paket instalasi memakai pemilihan acak biasa. Dalam uji Route 1, file ini menampilkan Steelix, Gothorita, Absol, dan Drifblim bergantian dengan Hawlucha dari tim sebagai follower.
+
+Dalam pengujian terpisah, semua slot spesies di tabel siang dan malam dikosongkan pada salinan tabel di RAM. Konstruktor encounter asli tetap menghasilkan Grookey level 12 biasa dan Sprigatito level 15 shiny. Data tersebut dibaca kembali dari party sementara yang dibuat game.
 
 Kecocokan visual saat battle, perilaku follower, animasi, pergantian area, FPS, serta pemakaian memori pada **POCO F5 / Android 15** masih memerlukan pengujian di perangkat. Jika pelepasan sebuah model macet, log mencatat kondisi tersebut. Plugin mempertahankan blok yang masih digunakan dan menghentikan alokasi 3D baru sampai game ditutup.
 
