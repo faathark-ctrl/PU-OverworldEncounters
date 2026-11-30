@@ -15,7 +15,7 @@
 namespace OWE {
 using namespace CTRPluginFramework;
 
-static const u32 kPokeIcon_GetIndex = 0x0030CC1C;   // (species, form, sex, egg, flag) -> icon index
+static u32 kPokeIcon_GetIndex = 0;   // (species, form, sex, egg, flag) -> icon index
 static const int kW = 64, kH = 32, kMaxSlots = 5;
 
 struct IconPix {
@@ -26,21 +26,34 @@ static IconPix g_icons[kMaxSlots];
 static File g_file;
 static u32 g_count = 0;
 
-void Icons_Init() {
+bool Icons_Available() { return g_count > 0; }
+
+void Icons_Disable() {
+    g_count = 0;
+    if (g_file.IsOpen()) g_file.Close();
+}
+
+void Icons_Init(u32 address) {
+    kPokeIcon_GetIndex = address;
     char path[96];
     snprintf(path, sizeof(path), "/luma/plugins/%016llX/owe_icons.bin", Process::GetTitleID());
     if (File::Open(g_file, path, File::READ) != 0) { Log("icons: %s missing", path); return; }
     u32 hdr[4] = {0};
-    g_file.Read(hdr, sizeof(hdr));
-    if (hdr[0] != 0x4945574F /* OWEI */) { Log("icons: bad header"); g_file.Close(); return; }
+    if (g_file.Read(hdr, sizeof(hdr)) != 0 || hdr[0] != 0x4945574F /* OWEI */
+            || hdr[1] == 0 || hdr[1] > 65536
+            || g_file.GetSize() != sizeof(hdr) + (u64)hdr[1] * sizeof(g_icons[0].px)) {
+        Log("icons: bad header or incomplete icon file");
+        Icons_Disable();
+        return;
+    }
     g_count = hdr[1];
     Log("icons: %lu in %s", g_count, path);
 }
 
-bool Icons_Load(int slot, int species, int form) {
-    if (slot < 0 || slot >= kMaxSlots || !g_count) return false;
+bool Icons_Load(int slot, int species, int form, int sex) {
+    if (slot < 0 || slot >= kMaxSlots || !g_count || !kPokeIcon_GetIndex) return false;
     u32 idx = reinterpret_cast<u32 (*)(u32, u32, u32, u32, u32)>(kPokeIcon_GetIndex)(
-        (u32)species, (u32)form, 0, 0, 0) & 0xFFFF;
+        (u32)species, (u32)form, (u32)sex, 0, 0) & 0xFFFF;
     if (idx >= g_count) { Log("icons: #%d form %d -> index %lu out of range", species, form, idx); return false; }
     IconPix &ic = g_icons[slot];
     if (g_file.Seek(16 + idx * sizeof(ic.px), File::SET) != 0 || g_file.Read(ic.px, sizeof(ic.px)) != 0)
@@ -68,17 +81,19 @@ bool Icons_Draw(const Screen &screen) {
     int n = Owe_GetIconDraws(d, kMaxSlots);
     if (!n) return false;
     // far ones first, so nearer icons are drawn over them
-    float sxs[kMaxSlots], sys[kMaxSlots], ppus[kMaxSlots]; bool ok[kMaxSlots]; float right[kMaxSlots][3];
-    for (int i = 0; i < n; i++) ok[i] = Camera_Project(d[i].x, d[i].y, d[i].z, sxs[i], sys[i], ppus[i], right[i]);
+    float sxs[kMaxSlots], sys[kMaxSlots], ppus[kMaxSlots], right[kMaxSlots][3];
     int order[kMaxSlots];
-    for (int i = 0; i < n; i++) order[i] = i;
-    for (int i = 0; i < n; i++)
-        for (int j = i + 1; j < n; j++)
+    int visible = 0;
+    for (int i = 0; i < n; ++i) {
+        if (d[i].scale > 0.02f && Camera_Project(d[i].x, d[i].y, d[i].z, sxs[i], sys[i], ppus[i], right[i]))
+            order[visible++] = i;
+    }
+    for (int i = 0; i < visible; i++)
+        for (int j = i + 1; j < visible; j++)
             if (ppus[order[j]] < ppus[order[i]]) { int t = order[i]; order[i] = order[j]; order[j] = t; }
     bool drew = false;
-    for (int oi = 0; oi < n; oi++) {
+    for (int oi = 0; oi < visible; oi++) {
         int i = order[oi];
-        if (!ok[i] || d[i].scale <= 0.02f) continue;
         const IconPix &ic = g_icons[d[i].slot];
         if (ic.x1 < 0) continue;
         // ~75 world units for the icon's 30 px: about the size of a mid-sized Pokemon model

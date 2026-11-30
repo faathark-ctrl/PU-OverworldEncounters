@@ -11,15 +11,17 @@ namespace OWE {
 using namespace CTRPluginFramework;
 void Log(const char *fmt, ...);
 
-static const u32 kSceneRenderPath_SetCamera = 0x0033F804;
+
 
 struct CamSlot { u32 path; u32 frame; float m[28]; };
 static CamSlot g_slots[8];
 static volatile u32 g_camFrame = 0;
 static Hook g_hkCam;
+static bool g_hookEnabled = false;
 
 static void SetCameraHook(void *self, void *ctx) {
     HookContext::GetCurrent().OriginalFunction<void>(self, ctx);
+    if (!Owe::Cfg().enabled || !Owe::Cfg().iconMode) return;
     u32 *vt = *(u32 **)self;
     void *cam = reinterpret_cast<void *(*)(void *)>(vt[0x24 / 4])(self);
     const float *src = (const float *)(cam ? cam : ctx);
@@ -35,9 +37,17 @@ static void SetCameraHook(void *self, void *ctx) {
     memcpy(g_slots[free].m, src, sizeof(g_slots[free].m));
 }
 
-void Camera_Init() {
-    g_hkCam.InitializeForMitm(kSceneRenderPath_SetCamera, (u32)SetCameraHook);
-    Log("camera hook=%d", (int)g_hkCam.Enable());
+bool Camera_Init(u32 address) {
+    g_hkCam.InitializeForMitm(address, (u32)SetCameraHook);
+    auto result = g_hkCam.Enable();
+    Log("camera hook=%d", (int)result);
+    g_hookEnabled = result == HookResult::Success;
+    return g_hookEnabled;
+}
+
+void Camera_Shutdown() {
+    if (g_hookEnabled) g_hkCam.Disable();
+    g_hookEnabled = false;
 }
 
 void Camera_Tick() { g_camFrame++; }

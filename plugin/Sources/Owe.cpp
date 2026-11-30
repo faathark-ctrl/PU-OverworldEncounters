@@ -6,6 +6,11 @@
 #include <cstring>
 #include <cmath>
 #include "GameOffsets.hpp"
+#include "ExpansionGuard.hpp"
+#include "ExpansionSpecies.hpp"
+#include "EncounterIdentity.hpp"
+#include "FollowerTrail.hpp"
+#include "PartyFollower.hpp"
 #include "Owe.hpp"
 
 using namespace CTRPluginFramework;
@@ -22,8 +27,6 @@ struct Vec3 { float x, y, z; };
 struct Vec4 { float x, y, z, w; };
 struct RayOut { Vec4 pos; u32 tri; u32 extra[11]; };   // tri+0x40 = ground attribute
 
-// PokeTool::SimpleParam as filled by ScriptTrialModel (code.bin 0x38D708, v1.2)
-struct SimpleParam { u16 mons; u8 form; u8 sex; u8 rare; u8 egg; u8 pad[2]; u32 perRand; };
 // PokeTool::PokeModel::SetupOption as filled by ScriptTrialModel
 struct SetupOption { void *heap; void *devHeap; u32 unk8; u8 b0, b1, b2, b3; u32 pad[4]; };
 
@@ -32,7 +35,6 @@ static Config g_cfg;
 static Debug  g_dbg;
 static u32    g_frame = 0;
 static u32    g_rng = 0x1234567;
-static int    g_shinyRolls = 1;   // learned from the game's own wild spec (Shiny Charm = 3)
 
 static u32 Rand(u32 n) {               // xorshift, n > 0
     g_rng ^= g_rng << 13; g_rng ^= g_rng >> 17; g_rng ^= g_rng << 5;
@@ -44,30 +46,35 @@ static float Randf(float a, float b) { return a + (b - a) * (Rand(10000) / 10000
 // FieldRo base address (FieldRo.cro is loaded at runtime; static code.bin import stubs are
 // patched with absolute FieldRo addresses, so one known stub gives us the base).
 // ------------------------------------------------------------------------------------------
+// Published only while FieldRo is mapped and all three field hooks are installed.
+// Resolve the import stub at module startup, never on every raycast or menu frame.
+static u32 g_fieldBase = 0;
+
 u32 Owe::FieldRoBase() {
-    if (!O) return 0;
-    static u32 lastTarget = 0, lastBase = 0;
-    u32 target = *(volatile u32 *)O->Static_FieldRoStubWord;
-    if (target == lastTarget) return lastBase;
-    lastTarget = target; lastBase = 0;
-    u32 base = target - O->FR_StubTarget;
-    u32 magic = 0, fn = 0;
-    bool readable = (base & 0xFFF) == 0 && Process::Read32(base + 0x80, magic);
-    if (readable) Process::Read32(base + O->FR_EncountCheck, fn);
-    // CRO0 magic, and the encounter-check prologue (push {r4-r11,lr}) where we expect it
-    bool ok = readable && (magic == 0x304F5243 || magic == 0x44584946) && fn == 0xE92D4FF0;  // "CRO0" or "FIXD" (RO rewrites it after fix-up)
-    Log("FieldRo stub word %08lX -> base %08lX magic %08lX fn %08lX ok=%d", target, base, magic, fn, ok);
-    if (ok) lastBase = base;
-    return lastBase;
+    return __atomic_load_n(&g_fieldBase, __ATOMIC_ACQUIRE);
 }
+
+static u32 FindFieldRo(u32 startedModule) {
+    u32 target = 0;
+    if (!O || !Process::Read32(O->Static_FieldRoStubWord, target) || target < O->FR_StubTarget)
+        return 0;
+    u32 base = target - O->FR_StubTarget;
+    if (!base || (base & 0xFFF) || (startedModule && startedModule != base)) return 0;
+    u32 magic = 0;
+    if (!Process::Read32(base + 0x80, magic) || (magic != 0x304F5243 && magic != 0x44584946))
+        return 0;
+    return MatchExpansionCode(kExpansionField, base) ? base : 0;
+}
+
 Config &Owe::Cfg() { return g_cfg; }
 Debug  &Owe::Dbg() { return g_dbg; }
 
 // ------------------------------------------------------------------------------------------
-// Encounter table access + our own copy of the game's slot lottery
-// (mirrors PokeSet::SetNormalEncountData / 0x3A83D8 / 0x3A8584 in v1.2).
+// The area table supplies the encounter level range. Species come from the Expansion pool.
 // ------------------------------------------------------------------------------------------
-struct Rolled { u16 species; u8 form; u8 level; bool shiny; };
+using Rolled = EncounterIdentity;
+static bool g_battlePending = false;
+static int g_battleTable = -1;
 
 static void  *g_encSelf = nullptr;     // FieldRo encounter-check object (captured in hook)
 static int    g_curTable = -1;         // encounter-data index of the grass patch the player is in
@@ -82,28 +89,30 @@ static const u8 *GetTable(int idx) {
     return Call<const u8 *>(O->BinLinker_GetData, acc, (u32)idx);
 }
 
-static bool RollFromTable(int idx, Rolled &out) {
+static bool RollEncounter(int idx, Rolled &out) {
     const u8 *t = GetTable(idx);
     if (!t || t[0] >= 9) return false;
     void *gm = Call<void *>(O->GameManager_GetInstance);
+    if (!gm) return false;
     void *gameData = *(void **)((u32)gm + 0x24);
+    if (!gameData) return false;
     int tz = Call<int>(O->GetAlolaTimeZone, gameData);
     const u8 *d = (tz == 0 || tz == 1 || tz == 2) ? t + 4 : t + 0x168;   // day / night table
     u8 minLv = d[0], maxLv = d[1];
-    const u8 *rates = d + 2;
-    const u32 *slots = (const u32 *)(d + 0xC);
-    u32 r = Rand(100), acc = 0; int s = 0;
-    for (; s < 10; s++) { acc += rates[s]; if (r < acc) break; }
-    if (s >= 10) s = 0;
-    u32 slot = slots[s];
-    out.species = slot & 0x7FF;
-    u8 form = slot >> 11;
-    out.form = (form >= 0x1E) ? 0 : form;
+    // The game still needs a real grass area to start its wild battle. Only its
+    // level range is read here. Rates and species slots may be empty or edited.
+    unsigned count = ExpansionSpeciesCount(g_cfg.expansionPool);
+    if (!count || !ExpansionSpeciesAt(g_cfg.expansionPool, Rand(count), out.species, out.form)) return false;
     if (g_cfg.debugSpecies > 0) { out.species = g_cfg.debugSpecies; out.form = g_cfg.debugForm; }
+    if (minLv < 1 || minLv > 100) return false;
+    if (maxLv > 100) maxLv = 100;
     if (maxLv < minLv) maxLv = minLv;
     out.level = minLv + Rand(maxLv - minLv + 1);
     out.shiny = g_cfg.debugAlwaysShiny;
-    for (int i = 0; i < g_shinyRolls && !out.shiny; i++) out.shiny = Rand(4096) == 0;   // 1/4096 per roll
+    // PokeSet::Initialize checks the live bag for item 632 (Shiny Charm).
+    u8 *playerData = *(u8 **)((u8 *)gameData + 4);
+    int rolls = playerData && Call<int>(O->MyItem_GetItemNum, playerData + 8, 632u) > 0 ? 3 : 1;
+    for (int i = 0; i < rolls && !out.shiny; ++i) out.shiny = Rand(4096) == 0;
     return out.species != 0;
 }
 
@@ -138,6 +147,8 @@ struct Spawn {
     SpawnState state = SpawnState::Free;
     void  *model = nullptr;          // Field::TrialModel::FieldTrialModel*
     Rolled mon{};
+    bool follower = false;
+    SimpleParam partyIdentity{};
     int    table = -1;
     float  x = 0, y = 0, z = 0, yaw = 0;
     int    timer = 0, life = 0;
@@ -152,6 +163,18 @@ struct Spawn {
 };
 static const int kMaxSpawns = 5;   // hard cap; Config::maxModels and memory are the runtime limits
 static Spawn g_spawns[kMaxSpawns];
+static FollowerTrail g_partyTrail;
+static SimpleParam g_partyLead{};
+static u32 g_partyChecked = 0, g_followerAttempt = 0;
+static bool g_partyPolled = false, g_followerAttempted = false, g_followerLowMemory = false;
+
+static void ResetPartyFollower() {
+    g_partyTrail.Reset();
+    g_partyLead = {};
+    g_partyPolled = false;
+    g_followerAttempted = false;
+    g_followerLowMemory = false;
+}
 static bool  g_modeIcons = false;          // mode in effect (Config::iconMode is the request)
 static volatile u64 g_lastFieldTick = 0;  // last field frame (the icon overlay hides otherwise)
 
@@ -170,6 +193,7 @@ static void *Fieldmap() {
 
 static void ResetOwnHeap();
 static void *OwnHeap();
+static bool g_keepLinearUntilExit = false;
 
 // The field's TrialModel factory destructor (FieldRo 0x8754) asserts (= freezes the game) if its
 // PokeModelSystem is still running. The game's own scripts always shut it down before the field
@@ -177,9 +201,19 @@ static void *OwnHeap();
 // ends the field (trainer battles, map changes, ...) - in FactoryDtorHook, right before the field
 // frees the factory.
 static void ResetAllNoFree() {        // FieldRo / field heap went away (battle, map change...)
+    if (g_facState > 0 && !g_keepLinearUntilExit) {
+        // Loader/GPU ownership can no longer be queried once the field is gone.
+        // Keep this one allocation and its VA-to-PA mapping for process lifetime.
+        g_keepLinearUntilExit = true;
+        snprintf(g_dbg.msg, sizeof(g_dbg.msg), "3D paused: restart game or use icons");
+        Log("Field closed before model release completed. Holding linear memory until game exit.");
+    }
     for (auto &s : g_spawns) s = Spawn();
+    ResetPartyFollower();
     g_heap = nullptr; g_factory = nullptr; g_facState = 0;
-    ResetOwnHeap();                   // drop our heap (its contents belonged to the old factory)
+    g_encSelf = nullptr; g_curTable = -1; g_curTableFrame = 0;
+    g_battlePending = false;
+    ResetOwnHeap();
 }
 
 // Heap for our models.
@@ -194,11 +228,12 @@ static void *g_ownHeap = nullptr;
 static u32 g_idleFrames = 0;
 
 static bool AllocLinear() {
-    // One block for systemHeap + N Pokemon of perModelHeap (3.25 MB, the game's own size for
-    // these models): 5, 4, 3, 2 or 1 Pokemon. Old 3DS mode usually only has ~4.25 MB free (1).
-    static const u32 sizes[] = {0x1090000, 0xDA0000, 0xAA0000, 0x770000, 0x3D0000};
+    // Start with the selected one-, two-, or three-model budget. If the
+    // emulator cannot provide that block, try the next smaller one.
+    static const u32 sizes[] = {0x3D0000, 0x770000, 0xAA0000};
     Log("linear memory free: %lX", (u32)osGetMemRegionFree(MEMREGION_APPLICATION));
-    for (u32 sz : sizes) {
+    for (int n = g_cfg.maxModels < 3 ? g_cfg.maxModels : 3; n >= 1; --n) {
+        u32 sz = sizes[n - 1];
         u32 out = 0;
         Result r = svcControlMemory(&out, 0, 0, sz, (MemOp)(MEMOP_ALLOC | MEMOP_LINEAR_FLAG), (MemPerm)(MEMPERM_READ | MEMPERM_WRITE));
         Log("linear alloc %X -> res %08lX addr %08lX", sz, (u32)r, out);
@@ -210,6 +245,7 @@ static bool AllocLinear() {
 // The field (and with it the model factory) is destroyed by battles / map changes without our
 // models being released, so the old heap still holds their memory: delete it and start fresh.
 static void ResetOwnHeap() {
+    if (g_keepLinearUntilExit) return;
     if (g_ownHeap) {
         Call<void>(O->Heap_DeleteHeap, g_ownHeap);
         g_ownHeap = nullptr;
@@ -220,7 +256,7 @@ static void ResetOwnHeap() {
         u32 out = 0;
         Result r = svcControlMemory(&out, g_heapBufAddr, 0, g_heapBufSize, MEMOP_FREE, (MemPerm)0);
         Log("linear block %08lX freed (%08lX)", g_heapBufAddr, (u32)r);
-        g_heapBufAddr = 0; g_heapBufSize = 0;
+        if (R_SUCCEEDED(r)) { g_heapBufAddr = 0; g_heapBufSize = 0; }
     }
 }
 
@@ -237,11 +273,11 @@ static void *OwnHeap() {
 }
 
 static bool FactoryReady(u32 fr) {
-    (void)fr;
     if (g_modeIcons) {                    // icons need no models, heap or factory
         g_modelsFit = g_cfg.maxModels < kMaxSpawns ? g_cfg.maxModels : kMaxSpawns;
         return true;
     }
+    if (g_keepLinearUntilExit) return false;
     if (g_facState == 2) return true;
     if (g_facState < 0 || g_facState == 3) return false;
     void *fm = Fieldmap();
@@ -249,15 +285,21 @@ static bool FactoryReady(u32 fr) {
     if (g_facState == 0) {
         g_factory = *(void **)((u32)fm + 0x124);
         if (!g_factory) return false;
+        // Never initialize over a game/other-mod-owned factory.
+        if (*(void **)g_factory) { g_factory = nullptr; return false; }
         g_heap = OwnHeap();
-        if (!g_heap) { g_facState = -1; return false; }
+        if (!g_heap) { ResetOwnHeap(); g_factory = nullptr; g_facState = -1; return false; }
         // How many Pokemon fit in the memory we actually got (Old 3DS mode has much less free).
         {
             int fit = ((int)g_heapBufSize - g_cfg.systemHeap) / g_cfg.perModelHeap;
             if (fit > kMaxSpawns) fit = kMaxSpawns;
             g_modelsFit = fit;
             if (g_cfg.maxModels < g_modelsFit) g_modelsFit = g_cfg.maxModels;
-            if (g_modelsFit < 1) { g_facState = -1; Log("not enough memory for even one model"); return false; }
+            if (g_modelsFit < 1) {
+                g_heap = nullptr; g_factory = nullptr; g_facState = -1;
+                ResetOwnHeap();
+                Log("not enough memory for even one model"); return false;
+            }
         }
         Call<void>(fr + O->FR_TMF_Initialize, g_factory, g_heap, g_heap, g_modelsFit, 1);
         g_facState = 1;
@@ -281,10 +323,10 @@ static bool FactoryReady(u32 fr) {
 }
 
 static void Despawn(struct Spawn &s);
-static void ProcessDying(bool force = false);
+static void ProcessDying();
 // Mirrors ScriptTrialModel::Update states 7-10: delete models, terminate factory, free heap.
 // Returns true once everything is released.
-static bool FactoryTeardown(u32 fr, bool force = false) {
+static bool FactoryTeardown(u32 fr) {
     if (g_facState == 0 || g_facState < 0) return true;
     if (g_facState == 1) {                       // still initialising: wait until ready, then tear down
         if (!Call<bool>(fr + O->FR_TMF_IsInitialized, g_factory)) return false;
@@ -294,7 +336,7 @@ static bool FactoryTeardown(u32 fr, bool force = false) {
     if (g_facState == 2) {
         // Like ScriptTrialModel states 7-8: only delete models the game says may be deleted.
         for (auto &sp : g_spawns) if (sp.state != SpawnState::Free && sp.state != SpawnState::Dying) Despawn(sp);
-        ProcessDying(force);
+        ProcessDying();
         for (auto &sp : g_spawns) if (sp.state != SpawnState::Free) return false;
         Call<void>(fr + O->FR_TMF_TermRequest, g_factory);
         g_facState = 3;
@@ -303,7 +345,7 @@ static bool FactoryTeardown(u32 fr, bool force = false) {
         if (!Call<bool>(fr + O->FR_TMF_IsTermDone, g_factory)) return false;
         Call<void>(fr + O->FR_TMF_TermFinal, g_factory);
         Log("factory released");
-        g_heap = nullptr; g_facState = 0;
+        g_heap = nullptr; g_factory = nullptr; g_facState = 0;
         ResetOwnHeap();            // start the next factory in a fresh heap (no fragmentation build-up)
     }
     return true;
@@ -337,37 +379,40 @@ static void Despawn(Spawn &s) {
     s.state = SpawnState::Dying; s.timer = 0;
 }
 
-static void ProcessDying(bool force) {
+static void ProcessDying() {
     u32 fr = Owe::FieldRoBase();
     if (!fr || !g_factory) return;
     for (auto &s : g_spawns) {
         if (s.state != SpawnState::Dying) continue;
         s.timer++;
         if (s.timer < 3) continue;                                         // hidden for 2+ frames
-        if (!Call<bool>(fr + O->FR_TM_IsLoaded, s.model) && !force) continue;   // still loading
+        if (!Call<bool>(fr + O->FR_TM_IsLoaded, s.model)) continue;
         void *pm = PokeModelOf(s.model);
-        if (pm && !force && !Call<bool>(O->PokeModel_CanDelete, pm)) continue;  // still in use
+        if (pm && !Call<bool>(O->PokeModel_CanDelete, pm)) continue;
         Call<void>(fr + O->FR_TMF_DeleteModel, g_factory, s.model);
         if (g_cfg.verboseLog) Log("deleted #%d after %d frames", s.mon.species, s.timer);
         s = Spawn();
     }
 }
 
-static bool StartSpawn(Spawn &s, const Rolled &mon, int table, float x, float y, float z) {
+static bool StartSpawn(Spawn &s, const Rolled &mon, int table, float x, float y, float z,
+                       const SimpleParam *party = nullptr) {
     u32 fr = Owe::FieldRoBase();
     if (g_modeIcons) {
         s = Spawn();
-        s.iconOk = Icons_Load((int)(&s - g_spawns), mon.species, mon.form);
+        s.iconOk = Icons_Load((int)(&s - g_spawns), mon.species, mon.form, party ? party->sex : 0);
+        if (!s.iconOk) return false;
         s.mon = mon; s.table = table;
         s.x = x; s.y = y; s.z = z; s.yaw = Randf(0, 6.2831f);
         s.state = SpawnState::Loading; s.timer = 0;
         s.life = g_cfg.lifeMinFrames + Rand(g_cfg.lifeMaxFrames - g_cfg.lifeMinFrames + 1);
-        Log("spawn (icon%s) #%d lv%d form%d shiny%d tbl%d at %.0f %.0f %.0f", s.iconOk ? "" : " missing",
+        Log("spawn (icon) #%d lv%d form%d shiny%d tbl%d at %.0f %.0f %.0f",
             mon.species, mon.level, mon.form, mon.shiny, table, x, y, z);
         return true;
     }
-    SimpleParam sp; memset(&sp, 0, sizeof(sp));
-    sp.mons = mon.species; sp.form = mon.form; sp.rare = mon.shiny ? 1 : 0;
+    SimpleParam sp{};
+    if (party) sp = *party;
+    else { sp.mons = mon.species; sp.form = mon.form; sp.rare = mon.shiny ? 1 : 0; }
     SetupOption so; memset(&so, 0, sizeof(so));
     so.heap = g_heap;
     so.devHeap = Call<void *>(O->Heap_GetHeapByHeapId, 7);
@@ -375,7 +420,7 @@ static bool StartSpawn(Spawn &s, const Rolled &mon, int table, float x, float y,
     void *m = Call<void *>(fr + O->FR_TMF_CreateModel, g_factory, g_heap, &sp, &so);
     if (!m) { Log("CreateModel failed sp=%d", mon.species); return false; }
 #ifdef OWE_TEST_OVERLAY
-    s.iconOk = Icons_Load((int)(&s - g_spawns), mon.species, mon.form);
+    s.iconOk = Icons_Load((int)(&s - g_spawns), mon.species, mon.form, party ? party->sex : 0);
 #endif
     if (g_cfg.verboseLog) Log("CreateModel -> %08lX", (u32)m);
     s.model = m; s.mon = mon; s.table = table;
@@ -482,6 +527,60 @@ static void MaybeCry(const Spawn &s, float dist, CryEvent ev) {
 // ------------------------------------------------------------------------------------------
 static const int kAnimWait = 0, kAnimWalk = 2;
 
+static bool PartyFollowerTarget(void *ground, float px, float py, float pz, FollowerPoint &target) {
+    if (!g_cfg.partyFollower || g_cfg.maxModels < 2 || !ground) {
+        if (g_partyPolled) ResetPartyFollower();
+        return false;
+    }
+    if (!g_partyPolled || g_frame - g_partyChecked >= 30) {
+        g_partyPolled = true;
+        g_partyChecked = g_frame;
+        SimpleParam lead{};
+        if (ReadPartyLead(*O, Call<void *>(O->GameManager_GetInstance), lead))
+            g_partyLead = lead;
+        else
+            g_partyLead = {};
+    }
+    return g_partyTrail.Update({px, py, pz}, target) && g_partyLead.mons && !g_followerLowMemory;
+}
+
+static bool StartPartyFollower(const FollowerPoint &target, int active) {
+    if (g_modelsFit < 2) {
+        g_followerLowMemory = true;
+        return false;
+    }
+    if (active >= g_modelsFit || (g_followerAttempted && g_frame - g_followerAttempt < 90))
+        return false;
+    Spawn *available = nullptr;
+    for (auto &s : g_spawns) {
+        if (s.follower || s.state == SpawnState::Loading) return false;
+        if (!available && s.state == SpawnState::Free) available = &s;
+    }
+    if (!available) return false;
+    g_followerAttempted = true;
+    g_followerAttempt = g_frame;
+    Rolled appearance{g_partyLead.mons, g_partyLead.form, 0, g_partyLead.rare != 0};
+    if (!StartSpawn(*available, appearance, -1, target.x, target.y, target.z, &g_partyLead))
+        return false;
+    available->follower = true;
+    available->partyIdentity = g_partyLead;
+    return true;
+}
+
+static void MoveFollower(Spawn &s, const FollowerPoint &target) {
+    float dx = target.x - s.x, dz = target.z - s.z;
+    const bool moving = dx * dx + dz * dz > 0.04f;
+    if (moving) s.yaw = atan2f(dx, dz);
+    const Wander next = moving ? Wander::Walk : Wander::Pause;
+    if (s.ws != next && s.model && s.canWalk) {
+        if (void *model = PokeModelOf(s.model))
+            Call<void>(O->PokeModel_ChangeAnimation, model, moving ? kAnimWalk : kAnimWait, false);
+    }
+    s.ws = next;
+    s.x = target.x; s.y = target.y; s.z = target.z;
+    ApplyTransform(s, 1.0f);
+}
+
 static float AngleDiff(float a, float b) {          // shortest signed a - b
     float d = a - b;
     while (d > 3.14159f) d -= 6.28318f;
@@ -575,12 +674,8 @@ static void UpdateWander(Spawn &s, void *root, float px, float pz) {
 // ------------------------------------------------------------------------------------------
 static bool   g_forcing = false;        // inside our forced EncountCheck call
 static Rolled g_forceMon{};
-static bool   g_shinyPending = false;   // apply forced shiny/non-shiny to the next wild InitialSpec
-static bool   g_shinyValue = false;
-static u32    g_shinyFrame = 0;
 
-static Hook g_hkCheck, g_hkFrame, g_hkSetupMons, g_hkSpec, g_hkPhys, g_hkIsRare;
-static bool IsRareHook(void *core);
+static Hook g_hkCheck, g_hkFrame, g_hkSetupMons, g_hkPhys;
 // nngxGetPhysicalAddr(va): the game's VA->PA for GPU buffers only knows its own device block.
 static u32 PhysAddrHook(u32 va) {
     u32 pa = HookContext::GetCurrent().OriginalFunction<u32>(va);
@@ -596,75 +691,41 @@ static u32 PhysAddrHook(u32 va) {
 static u32 EncountCheckHook(void *self, u32 force, u32 idx, u32 attr) {
     g_encSelf = self;
     if (idx < 0x100) { g_curTable = (int)idx; g_curTableFrame = g_frame; g_dbg.lastTable = (int)idx; }
-    if (!g_cfg.enabled) return HookContext::GetCurrent().OriginalFunction<u32>(self, force, idx, attr);
-    if (g_forcing) return HookContext::GetCurrent().OriginalFunction<u32>(self, 1u, idx, attr);
-    return 0;   // random grass encounters are replaced by visible Pokemon
-}
-
-// PokeSet "setup one Pokemon from a slot" (v1.2 0x3A8584): entry+0 species, +4 level, +5 form.
-static void SetupMonsHook(void *pokeSet, u8 *entry, u32 *maxLv, u32 *slot, u32 a4, u32 a5, u32 a6, u32 a7) {
-    HookContext::GetCurrent().OriginalFunction<void>(pokeSet, entry, maxLv, slot, a4, a5, a6, a7);
-    if (!g_forcing) return;
-    *(u16 *)entry = g_forceMon.species;
-    entry[4] = g_forceMon.level;
-    entry[5] = g_forceMon.form;
-    if (*maxLv < g_forceMon.level) *maxLv = g_forceMon.level;
-}
-
-// Shininess of the battle Pokemon.
-// Findings (v1.2): the wild Pokemon is built from a pml InitialSpec whose "rare mode" (spec+8,
-// -1:3 = random with N tries) is normalised by code.bin 0x320C4C; the PokemonParam is created
-// right after, and the game immediately calls CoreParam::IsRare() (0x3239F4) on it.  Its ID is
-// the player's TID/SID (core data +4) and its PID is core data +0x10; shiny iff
-// (ID.hi ^ ID.lo ^ PID.hi ^ PID.lo) < 16.  We therefore patch the PID of that Pokemon so its shiny
-// state matches what the overworld model showed.
-static bool g_patchNextRare = false;
-
-static void SpecHook(void *dst, u32 *spec) {
-    bool wild = g_shinyPending && (g_frame - g_shinyFrame) < 30 * 30 && spec[2] == 0xFFFFFFFF && spec[3] == 3;
-    // spec+0x23 = number of shiny rolls the game wants (1, or 3 with the Shiny Charm); remember it
-    // so our own overworld rolls use the same odds.
-    if (wild) { u8 tries = ((u8 *)spec)[0x23]; if (tries >= 1 && tries <= 16) g_shinyRolls = tries; }
-    HookContext::GetCurrent().OriginalFunction<void>(dst, spec);
-    if (wild) { g_shinyPending = false; g_patchNextRare = true; }
-}
-
-static bool IsRareHook(void *core) {
-    if (g_patchNextRare) {
-        g_patchNextRare = false;
-        void *d = *(void **)((u32)core + 0xC);
-        Call<void>(O->Core_BeginAccess, d);
-        u32 *blk = Call<u32 *>(O->Core_GetBlockA, d, 1);
-        u32 id = blk[1], pid = blk[4];
-        u32 tsv = (id >> 16) ^ (id & 0xFFFF);
-        u32 cur = tsv ^ (pid >> 16) ^ (pid & 0xFFFF);
-        if (g_shinyValue && cur >= 16)        pid = (((pid & 0xFFFF) ^ tsv ^ Rand(8)) << 16) | (pid & 0xFFFF);
-        else if (!g_shinyValue && cur < 16)   pid ^= 0x10000000;
-        blk[4] = pid;
-        Call<void>(O->Core_EndAccess, d);
-        Log("wild PID set to %08lX (id %08lX) for shiny=%d", pid, id, g_shinyValue);
+    if (g_cfg.enabled && !force) {
+        if (g_battlePending && (int)idx == g_battleTable) return 0;
+        for (const auto &s : g_spawns) {
+            if (!s.follower && s.shown && s.table == (int)idx &&
+                (s.state == SpawnState::Idle || s.state == SpawnState::Appear))
+                return 0;
+        }
     }
-    return HookContext::GetCurrent().OriginalFunction<bool>(core);
+    return HookContext::GetCurrent().OriginalFunction<u32>(self, force, idx, attr);
+}
+
+// SetupMons reads the packed species/form as a halfword. v0.2 rolls a species again
+// before returning. Restore the identity only for the first opponent of our touch battle.
+static void SetupMonsHook(void *pokeSet, u8 *entry, u32 *maxLv, u16 *slot, u32 a4, u32 a5, u32 a6, u32 a7) {
+    SetupEncounterEntry(g_forcing ? &g_forceMon : nullptr, pokeSet, entry, maxLv, slot, [&](u16 *chosen) {
+        HookContext::GetCurrent().OriginalFunction<void>(pokeSet, entry, maxLv, chosen, a4, a5, a6, a7);
+    });
+    if (g_forcing && entry && entry == pokeSet && slot && maxLv)
+        Log("battle entry #%u lv%u form%u shiny%u", g_forceMon.species, entry[4], entry[5], g_forceMon.shiny);
 }
 
 static bool TriggerBattle(const Rolled &mon, int table) {
     u32 fr = Owe::FieldRoBase();
-    if (!g_encSelf || !fr) return false;
+    if (!g_encSelf || !fr || table < 0) return false;
     g_forceMon = mon;
     g_forcing = true;
-    g_shinyPending = true; g_shinyValue = mon.shiny; g_shinyFrame = g_frame;
     u32 ok = Call<u32>(fr + O->FR_EncountCheck, g_encSelf, 1u, (u32)table, 0xFFFFu);
     g_forcing = false;
     Log("battle trigger #%d lv%d -> %lu", mon.species, mon.level, ok);
-    if (!ok) g_shinyPending = false;
     return ok != 0;
 }
 
 // Touching a Pokemon: hide all of them, wait until every model has been safely deleted (usually a
 // few frames; up to ~1 s if one is still loading), then start the battle.
-static bool   g_battlePending = false;
 static Rolled g_battleMon{};
-static int    g_battleTable = -1;
 static u32    g_battleFrame = 0;
 
 // ------------------------------------------------------------------------------------------
@@ -678,24 +739,30 @@ static void Update(void *evCheck) {
             Camera_DumpForTest(g_spawns[i].x, g_spawns[i].y, g_spawns[i].z); break;
         }
     }
-    g_evFieldmap = *(u32 *)((u32)evCheck + 0x10);
+    u32 currentField = *(u32 *)((u32)evCheck + 0x10);
     u32 fr = Owe::FieldRoBase();
     if (!fr) return;
-    if (g_facGen != g_fieldGen) {     // new field instance: everything from the old one is gone
+    if (g_facGen != g_fieldGen || (g_evFieldmap && g_evFieldmap != currentField)) {
         ResetAllNoFree();
+        g_gridN = 0; g_patchCells = 0;
         g_facGen = g_fieldGen;
     } else if (g_facState != 0 && g_factory) {
         void *fm = Fieldmap();
         if (!fm || *(void **)((u32)fm + 0x124) != g_factory) { Log("field rebuilt under us"); ResetAllNoFree(); }
     }
+    g_evFieldmap = currentField;
     g_lastFieldTick = svcGetSystemTick();
-    // Switching between 3D models and icons: remove everything of the old mode first.
-    if (g_cfg.iconMode != g_modeIcons) {
+    // Factory capacity is fixed when initialized. Apply a new limit after releasing the old pool.
+    static int configuredSlots = 0;
+    if (g_cfg.iconMode != g_modeIcons || g_cfg.maxModels != configuredSlots) {
         for (auto &s : g_spawns) Despawn(s);
         if (g_modeIcons || FactoryTeardown(fr)) {
             for (auto &s : g_spawns) if (!s.model) s = Spawn();
             g_modeIcons = g_cfg.iconMode;
-            Log("display mode: %s", g_modeIcons ? "2D icons" : "3D models");
+            configuredSlots = g_cfg.maxModels;
+            if (g_facState < 0) g_facState = 0;
+            ResetPartyFollower();
+            Log("display mode: %s, %d slots", g_modeIcons ? "2D icons" : "3D models", configuredSlots);
         }
         return;
     }
@@ -703,19 +770,28 @@ static void Update(void *evCheck) {
     for (auto &s : g_spawns) if (s.state != SpawnState::Free) active++;
     g_dbg.active = active;
 
-    if (g_facState == 2) ProcessDying();
+    if (!g_cfg.enabled) {
+        g_battlePending = false;
+        g_cfg.debugForceSpawn = false;
+        if (g_partyPolled) ResetPartyFollower();
+        if (g_modeIcons) for (auto &s : g_spawns) Despawn(s);
+        if (g_facState < 0) g_facState = 0; // retry allocation after re-enable
+        FactoryTeardown(fr);
+        return;
+    }
     if (g_battlePending) {
         // Shut the whole model system down first (models, then PokeModelSystem + its archives),
         // exactly as the game's scripts do before a Totem battle.
-        bool done = g_cfg.debugSkipTeardown ? true : FactoryTeardown(fr);
-        if (done || g_frame - g_battleFrame > 30 * 5) {
-            if (!done) Log("battle: model system still busy after 5 s, starting anyway");
+        if (FactoryTeardown(fr)) {
             g_battlePending = false;
             TriggerBattle(g_battleMon, g_battleTable);
+        } else if (g_frame - g_battleFrame > 30 * 10) {
+            Log("Expansion: battle cancelled; model teardown did not finish");
+            g_battlePending = false;
         }
         return;
     }
-    if (!g_cfg.enabled) { for (auto &s : g_spawns) Despawn(s); return; }
+    if (g_facState == 2) ProcessDying();
 
     void *player = *(void **)((u32)evCheck + 0x14);
     if (!player) return;
@@ -744,7 +820,10 @@ static void Update(void *evCheck) {
     static u64 lastTick = 0;
     u64 now = svcGetSystemTick();
     bool resumed = lastTick && (now - lastTick) > 268111856ULL * 2;   // > 2 s since last field frame
-    if (resumed) Log("field resumed after %llu ms - releasing models", (now - lastTick) / 268111ULL);
+    if (resumed) {
+        ResetPartyFollower();
+        Log("field resumed after %llu ms - releasing models", (now - lastTick) / 268111ULL);
+    }
     lastTick = now;
     g_idleFrames = active ? 0 : g_idleFrames + 1;
     static bool releasing = false;
@@ -760,13 +839,20 @@ static void Update(void *evCheck) {
     else if (inGrass && g_curTable >= 0 && (px - tblX) * (px - tblX) + (pz - tblZ) * (pz - tblZ) < 50.0f * 50.0f)
         { g_curTableFrame = g_frame; tblSeenFrame = g_frame; }
     bool canSpawn = inGrass && g_curTable >= 0 && (g_frame - g_curTableFrame) < 30 * 60;
-    if (!(canSpawn || g_cfg.debugForceSpawn) && !active) return;   // no need for the heap yet
+    FollowerPoint followerTarget{};
+    const bool wantFollower = PartyFollowerTarget(root, px, py, pz, followerTarget);
+    if (!(canSpawn || g_cfg.debugForceSpawn || wantFollower) && !active) return;
     if (!FactoryReady(fr)) return;
+    if (wantFollower && StartPartyFollower(followerTarget, active)) ++active;
 
     // -- update existing spawns
     for (int i = 0; i < kMaxSpawns; i++) {
         Spawn &s = g_spawns[i];
         if (s.state == SpawnState::Free || s.state == SpawnState::Dying) continue;
+        if (s.follower && (!wantFollower || !SameAppearance(s.partyIdentity, g_partyLead))) {
+            Despawn(s);
+            continue;
+        }
         float dx = s.x - px, dz = s.z - pz, d2 = dx * dx + dz * dz;
         if (d2 > g_cfg.despawnDist * g_cfg.despawnDist) { Despawn(s); continue; }
         s.timer++;
@@ -794,7 +880,7 @@ static void Update(void *evCheck) {
                 if (void *pm = PokeModelOf(s.model)) {
                     Call<void>(O->PokeModel_ChangeAnimation, pm, kAnimWait, false);
                     if (g_cfg.verboseLog) Log("anim ok");
-                    s.canWalk = g_cfg.wander && Call<bool>(O->PokeModel_IsAvailableAnimation, pm, kAnimWalk);
+                    s.canWalk = (s.follower || g_cfg.wander) && Call<bool>(O->PokeModel_IsAvailableAnimation, pm, kAnimWalk);
                     if (g_cfg.verboseLog) Log("walk check ok (%d)", (int)s.canWalk);
                     // Size: bounding box of the wait motion (gfl2::math::AABB = min xyzw, max xyzw).
                     float bb[8] = {0};
@@ -819,6 +905,10 @@ static void Update(void *evCheck) {
             if (s.timer >= g_cfg.popFrames) { s.state = SpawnState::Idle; s.timer = 0; ApplyTransform(s, 1.0f); }
             break;
         case SpawnState::Idle:
+            if (s.follower) {
+                MoveFollower(s, followerTarget);
+                break;
+            }
             UpdateWander(s, root, px, pz);
             MaybeCry(s, sqrtf(d2), CryEvent::Ambient);
             if (s.timer >= s.life && s.ws != Wander::Walk) { s.state = SpawnState::Vanish; s.timer = 0; }
@@ -829,6 +919,7 @@ static void Update(void *evCheck) {
             break;
         default: break;
         }
+        if (s.follower) continue;  // companions never enter the wild battle path
         dx = s.x - px; dz = s.z - pz; d2 = dx * dx + dz * dz;
         bool anyLoading = false; for (auto &o : g_spawns) if (o.state == SpawnState::Loading) anyLoading = true;
         bool autoB = g_cfg.debugAutoBattle && s.state == SpawnState::Idle && s.timer > 20 && (anyLoading || s.timer > 150);
@@ -846,7 +937,7 @@ static void Update(void *evCheck) {
     bool wantScan = inGrass && g_curTable >= 0 && (g_frame - g_curTableFrame) < 30 * 60;
     if (g_cfg.debugForceSpawn) { wantScan = g_curTable >= 0; }
     if (!wantScan) return;
-    if (g_frame - g_gridFrame > 45) ScanPatch(root, px, py, pz);
+    if (!g_gridN || g_frame - g_gridFrame > 45) ScanPatch(root, px, py, pz);
     g_dbg.patchCells = g_patchCells;
     // How many Pokemon this patch shows: small patches 1-2, larger ones 2-3 (re-rolled when the
     // player enters a different patch/table), capped by the memory budget (Config::maxModels).
@@ -860,21 +951,25 @@ static void Update(void *evCheck) {
         else                patchTarget = 3 + Rand(g_cfg.maxPerPatchLarge - 2);
     }
     int target = patchTarget;
+    for (const auto &s : g_spawns) if (s.follower) { ++target; break; }
     if (target > g_cfg.maxModels) target = g_cfg.maxModels;      // menu: "up to 3" performance option
     if (target > g_modelsFit) target = g_modelsFit;
     if (target > kMaxSpawns) target = kMaxSpawns;
     if (g_patchCells < 3) target = 0;
     bool loadingNow = false;
     for (auto &o : g_spawns) if (o.state == SpawnState::Loading) loadingNow = true;
-    if (!loadingNow && ((active < target && g_frame >= nextSpawnFrame) || g_cfg.debugForceSpawn)) {
+    if (!loadingNow && active < g_modelsFit && active < g_cfg.maxModels &&
+        ((active < target && g_frame >= nextSpawnFrame) || g_cfg.debugForceSpawn)) {
         for (auto &s : g_spawns) {
             if (s.state != SpawnState::Free) continue;
             Rolled mon; float x, y, z;
-            if (!RollFromTable(g_curTable, mon)) { snprintf(g_dbg.msg, sizeof(g_dbg.msg), "roll failed tbl %d", g_curTable); break; }
+            if (!RollEncounter(g_curTable, mon)) { snprintf(g_dbg.msg, sizeof(g_dbg.msg), "roll failed tbl %d", g_curTable); break; }
             if (!PickSpawnPoint(px, pz, x, y, z)) { snprintf(g_dbg.msg, sizeof(g_dbg.msg), "no spawn point"); break; }
             if (g_cfg.debugNearSpawn) { x = px + (&s - g_spawns) * 200.0f; z = pz - 150.0f; y = py; }
-            StartSpawn(s, mon, g_curTable, x, y, z);
-            snprintf(g_dbg.msg, sizeof(g_dbg.msg), "spawned #%d lv%d%s", mon.species, mon.level, mon.shiny ? " *" : "");
+            if (StartSpawn(s, mon, g_curTable, x, y, z))
+                snprintf(g_dbg.msg, sizeof(g_dbg.msg), "spawned #%d lv%d%s", mon.species, mon.level, mon.shiny ? " *" : "");
+            else
+                snprintf(g_dbg.msg, sizeof(g_dbg.msg), "display unavailable #%d", mon.species);
             break;
         }
         nextSpawnFrame = g_frame + g_cfg.respawnDelay + Rand(60);
@@ -910,7 +1005,7 @@ static u32 FrameHook(void *evCheck) {
 
 // ------------------------------------------------------------------------------------------
 // FieldRo hooks must be (re)installed whenever FieldRo is (re)loaded at a new address.
-// A plugin-thread watcher does that; the hooks themselves run on the game thread.
+// RoManager callbacks attach after module startup and detach before disposal.
 // ------------------------------------------------------------------------------------------
 // Runs on the game thread right before the field deletes the TrialModel factory.
 static Hook g_hkFacDtor;
@@ -920,82 +1015,101 @@ static u32 FactoryDtorHook(void *fac) {
         Log("field closing with our models loaded: shutting them down first");
         int i = 0;
         for (; i < 240 && fr; i++) {                       // up to ~4 s, normally a few ms
-            if (FactoryTeardown(fr, i > 90)) break;         // after ~1.5 s stop waiting for the GPU/loader
+            if (FactoryTeardown(fr)) break;
             svcSleepThread(16666667LL);
         }
-        Log("model system shut down (%d waits, state %d)", i, g_facState);
+        Log("model teardown on field exit (%d waits, state %d)", i, g_facState);
+        if (g_facState > 0) ResetAllNoFree();
     }
     return HookContext::GetCurrent().OriginalFunction<u32>(fac);
 }
 
-static u32 g_hookedBase = 0;
 static Mutex g_hookMutex;
-static Hook g_hkDispose;
+static Hook g_hkStart, g_hkDispose;
 
-// Removes our FieldRo hooks while FieldRo is still mapped (called right before RO unloads it).
-static void UnhookFieldRo() {
-    if (!g_hookedBase) return;
-    g_hkCheck.Disable(); g_hkFrame.Disable(); g_hkFacDtor.Disable();
-    Log("FieldRo %08lX unloading - hooks removed", g_hookedBase);
-    g_hookedBase = 0;
+static bool EnableHook(Hook &hook, u32 address, u32 callback, const char *name) {
+    auto result = hook.InitializeForMitm(address, callback).Enable();
+    if (result == HookResult::Success) return true;
+    Log("Cannot install %s, framework result %d", name, static_cast<int>(result));
+    return false;
 }
 
-// gfl2::ro::RoManager::DisposeModule(this, nn::ro::Module*): FieldRo is unloaded for battles etc.
-// The CTRPF hooks must be removed before that, otherwise disabling them later would write into
-// unmapped (or re-used) memory.
-static void DisposeModuleHook(void *self, void *module) {
+static void UnhookFieldRo() {
+    const u32 base = Owe::FieldRoBase();
+    if (!base) return;
+    g_hkCheck.Disable();
+    g_hkFrame.Disable();
+    g_hkFacDtor.Disable();
+    __atomic_store_n(&g_fieldBase, 0u, __ATOMIC_RELEASE);
+    Log("FieldRo %08lX detached", base);
+}
+
+static void InstallFieldRoHooks(u32 startedModule) {
+    Lock lock(g_hookMutex);
+    if (!O || Owe::FieldRoBase()) return;
+    const u32 base = FindFieldRo(startedModule);
+    if (!base) return;
+    if (!EnableHook(g_hkFacDtor, base + O->FR_TMF_Destructor, (u32)FactoryDtorHook, "factory destructor")
+            || !EnableHook(g_hkFrame, base + O->FR_EventCheckFrame, (u32)FrameHook, "field update")
+            || !EnableHook(g_hkCheck, base + O->FR_EncountCheck, (u32)EncountCheckHook, "encounter check")) {
+        g_hkCheck.Disable();
+        g_hkFrame.Disable();
+        g_hkFacDtor.Disable();
+        return;
+    }
+    ++g_fieldGen;
+    __atomic_store_n(&g_fieldBase, base, __ATOMIC_RELEASE);
+    Log("FieldRo %08lX matched and attached", base);
+}
+
+static void StartModuleHook(void *manager, void *module, bool linkCheck) {
+    HookContext::GetCurrent().OriginalFunction<void>(manager, module, linkCheck);
+    InstallFieldRoHooks((u32)module);
+}
+
+static void DisposeModuleHook(void *manager, void *module) {
     {
         Lock lock(g_hookMutex);
-        u32 m = (u32)module;
-        if (g_hookedBase && m == g_hookedBase) UnhookFieldRo();   // Module* == CRO image base
+        if (module && (u32)module == Owe::FieldRoBase()) UnhookFieldRo();
     }
-    HookContext::GetCurrent().OriginalFunction<void>(self, module);
+    HookContext::GetCurrent().OriginalFunction<void>(manager, module);
 }
 
-static void InstallFieldRoHooks() {
-    Lock lock(g_hookMutex);
-    u32 fr = Owe::FieldRoBase();
-    if (fr == g_hookedBase) return;
-    if (g_hookedBase) UnhookFieldRo();   // moved while still mapped (should not happen)
-    if (!fr) return;
-    g_hkCheck = Hook(); g_hkFrame = Hook(); g_hkFacDtor = Hook();
-    g_hkCheck.InitializeForMitm(fr + O->FR_EncountCheck, (u32)EncountCheckHook);
-    g_hkFrame.InitializeForMitm(fr + O->FR_EventCheckFrame, (u32)FrameHook);
-    g_hkFacDtor.InitializeForMitm(fr + O->FR_TMF_Destructor, (u32)FactoryDtorHook);
-    HookResult a = g_hkCheck.Enable(), b = g_hkFrame.Enable(), c = g_hkFacDtor.Enable();
-    Log("FieldRo at %08lX hooks check=%d frame=%d dtor=%d", fr, (int)a, (int)b, (int)c);
-    g_hookedBase = fr;
-    g_fieldGen++;
-}
-
-void Owe::Poll() { InstallFieldRoHooks(); }
-static void Watcher(void *) {   // plugin thread: (re)hook FieldRo whenever it is (re)loaded
-    while (true) {
-        InstallFieldRoHooks();
-        svcSleepThread(250 * 1000 * 1000LL);
-    }
-}
-
-bool Owe::Init(u64 tid, u16 ver) {
-    u32 low = (u32)tid;
-    if (low != 0x001B5100) return false;   // Ultra Moon only (Ultra Sun code.bin not verified yet)
-    if (ver == 2080 || ver == 2) O = &kUSUM_1_2;   // GetVersion() reports 2 for the 1.2 update under Azahar
-    else return false;     // v1.0 table not wired yet (offsets documented in RE_NOTES.md)
+bool Owe::Init(u64 tid, u16 version) {
+    if (tid != 0x00040000001B5100ULL || version != 0) return false;
+    if (!MatchExpansionCode(kExpansionStatic, 0) || !MatchV02() || !MatchBattleLayout()) return false;
+    O = &kUSUM_Expansion_1_0;
     g_rng ^= (u32)svcGetSystemTick();
-    g_hkSetupMons.InitializeForMitm(O->PokeSet_SetupMons, (u32)SetupMonsHook);
-    g_hkSpec.InitializeForMitm(O->InitialSpec_Normalize, (u32)SpecHook);
-    g_hkPhys.InitializeForMitm(O->nngxGetPhysicalAddr, (u32)PhysAddrHook);
-    Camera_Init();
-    g_hkIsRare.InitializeForMitm(O->Core_IsRare, (u32)IsRareHook);
-    Log("israre hook=%d", (int)g_hkIsRare.Enable());
-    g_hkDispose.InitializeForMitm(O->RoManager_DisposeModule, (u32)DisposeModuleHook);
-    Log("dispose hook=%d", (int)g_hkDispose.Enable());
-    Log("static hooks setupmons=%d spec=%d phys=%d", (int)g_hkSetupMons.Enable(), (int)g_hkSpec.Enable(), (int)g_hkPhys.Enable());
-    static ThreadEx watcher(Watcher, 0x1000, 0x30, -1);
-    watcher.Start(nullptr);
+    if (!g_rng) g_rng = 1;
+    g_cfg.cries = false;
+
+    if (!EnableHook(g_hkSetupMons, O->PokeSet_SetupMons, (u32)SetupMonsHook, "encounter identity")
+            || !EnableHook(g_hkPhys, O->nngxGetPhysicalAddr, (u32)PhysAddrHook, "model memory")
+            || !EnableHook(g_hkDispose, O->RoManager_DisposeModule, (u32)DisposeModuleHook, "module unload")
+            || !EnableHook(g_hkStart, O->RoManager_StartModule, (u32)StartModuleHook, "module start")) {
+        Shutdown();
+        return false;
+    }
+    Icons_Init(O->PokeIcon_GetIndex);
+    if (Icons_Available() && !Camera_Init(O->SceneRenderPath_SetCamera)) Icons_Disable();
+    InstallFieldRoHooks(0); // FieldRo may already be loaded when the plugin starts.
+    Log("Static checks passed; encounter and module hooks installed");
     return true;
 }
 
-void Owe::Shutdown() {}
+void Owe::Shutdown() {
+    if (!O) return;
+    g_hkStart.Disable();
+    {
+        Lock lock(g_hookMutex);
+        UnhookFieldRo();
+    }
+    g_hkDispose.Disable();
+    g_hkSetupMons.Disable();
+    g_hkPhys.Disable();
+    Camera_Shutdown();
+    Icons_Disable();
+    O = nullptr;
+}
 
 } // namespace OWE

@@ -15,4 +15,4 @@ OBJS=""
 for f in Sources/*.cpp; do o=build/$(basename ${f%.cpp}).o; $CXX $FLAGS -fno-rtti -fno-exceptions -std=gnu++17 -c $f -o $o; OBJS="$OBJS $o"; done
 for f in Sources/*.s; do [ -e "$f" ] || continue; o=build/$(basename ${f%.s}).o; $CC $ARCH -x assembler-with-cpp -c $f -o $o; OBJS="$OBJS $o"; done
 $CXX -T 3gx.ld $ARCH -Os -Wl,--gc-sections,--strip-discarded,--strip-debug,--section-start,.text=0x07000100 -Wl,-Map,build/plugin.map $OBJS -L $CTRPF/lib -L $DKP/libctru/lib -lctrpf -lctru -lm -o build/plugin.elf
-python3 mk3gx.py build/plugin.elf build/OverworldEncounters.3gx --title "Overworld Encounters" --author "Joko" --summary "Visible wild Pokemon in tall grass" --desc "SwSh-style overworld wild encounters for USUM" --target 0x1B5100
+python3 mk3gx.py build/plugin.elf build/OverworldEncounters.3gx --title "Overworld Encounters" --author "Joko and contributors" --summary "Visible wild Pokemon in tall grass" --desc "Ultra Moon v1.0 / Expansion 1.42 / Dynamic Randomizer v0.2" --version 0.7.0 --target 0x1B5100

@@ -1,12 +1,12 @@
-name: Build
+name: Build Ultra Moon Expansion plugin
 
 on:
   push:
-  pull_request:
+    branches: ['dev/**']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -14,32 +14,23 @@ jobs:
     container: devkitpro/devkitarm:latest
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install tools
+      - name: Install host tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git python3 zip
-
-      - name: Build CTRPluginFramework
-        run: bash scripts/get_ctrpf.sh
-
-      - name: Build plugin
-        run: bash plugin/build.sh
-
-      - name: Package
+          apt-get install -y --no-install-recommends git python3 g++
+      - name: Check species selection and follower movement
         run: |
-          mkdir -p dist/luma/plugins/00040000001B5100
-          cp plugin/build/OverworldEncounters.3gx dist/luma/plugins/00040000001B5100/
-          cp README.md CHANGELOG.md dist/
-          cd dist && zip -r ../OverworldEncounters.zip .
-
+          g++ -std=c++17 -fsyntax-only tests/expansion_species.cpp tests/encounter_identity.cpp
+          g++ -std=c++17 -Wall -Wextra -Werror tests/follower_trail.cpp -o /tmp/owe-follower-test
+          /tmp/owe-follower-test
+      - name: Build the pinned plugin framework
+        run: bash scripts/get_ctrpf.sh
+      - name: Compile plugin
+        run: bash plugin/build.sh
+      - name: Check 3GX and package installer
+        run: python3 tools/package_expansion.py
       - uses: actions/upload-artifact@v4
         with:
-          name: OverworldEncounters
-          path: dist/
-
-      - name: Attach to release (tags only)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: OverworldEncounters.zip
+          name: UltraMoon-Expansion142
+          path: dist/OverworldEncounters-UM10-Expansion142.zip
+          if-no-files-found: error

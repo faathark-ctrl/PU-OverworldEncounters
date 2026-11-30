@@ -1,111 +1,50 @@
-# Overworld Encounters
+# Overworld Encounters untuk Ultra Moon Expansion 1.42
 
-modern-style visible wild Pokémon in the tall grass of **Pokémon Ultra Moon**, as a 3GX
-plugin for emulators with the Luma plugin loader (Azahar, Citra, Dekopon).
+Plugin 3GX ini menambahkan Pokémon liar yang terlihat di rumput pada **Pokémon Ultra Moon USA v1.0** (`00040000001B5100`) dengan **USUM Expansion 1.42** dan **Dynamic Randomizer v0.2**. Build pengembangan ini memakai model, data spesies, dan battle dari game milik pemain.
 
-![Wild Pokémon in the tall grass](docs/images/screenshot_overworld.png)
+## Instalasi di Azahar
 
-## Features
+1. Pastikan Expansion 1.42 untuk Ultra Moon sudah terpasang. Di direktori pengguna Azahar, `load/mods/00040000001B5100/romfs/` berisi overlay Expansion dan `load/mods/00040000001B5100/exefs/code.bin` memakai hasil Dynamic Randomizer v0.2. SHA-256 executable target adalah `b84c9c0c4b0f1f07e364c0789c3149eb6ce5f98ed3447bcf808f259773db5825`.
+2. Tutup game. Ekstrak folder `luma` dari ZIP instalasi ke **SDMC Azahar**. Hasilnya harus `sdmc/luma/plugins/00040000001B5100/OverworldEncounters.3gx`.
+3. Aktifkan **3GX Plugin Loader** di pengaturan sistem Azahar. Boot game dari awal. Tekan **SELECT**, pilih **Overworld encounters: OFF** untuk mengaktifkan spawn, lalu berjalan di rumput. File `owe_log.txt` di sebelah plugin mencatat hasil pemeriksaan kompatibilitas.
+4. Untuk kembali ke encounter Dynamic Randomizer, pilih **Overworld encounters: ON** untuk mematikannya. Untuk mencopot plugin, tutup game lalu pindahkan file `OverworldEncounters.3gx` keluar dari folder judul.
 
-* Wild Pokémon pop out of the tall grass, stay for 12–22 seconds, then shrink away.
-* They wander around their patch: a few steps, a stop, a look around, a few more steps.
-* 1–2 Pokémon in small patches, 2–3 in medium ones and 3–5 in big ones.
-* They always come from the encounter table of the patch you're standing in. Species, levels and
-  slot rates are read live from the game, so randomized or edited encounter tables are shown
-  correctly.
-* Random grass encounters are turned off. Walk into a Pokémon to battle that exact Pokémon (same
-  species, form and level). They never walk into you by themselves.
-* Shiny Pokémon are visible in the overworld, and the battle Pokémon is shiny exactly when the
-  overworld one was. The odds match the game's (1/4096 per roll, 3 rolls with the Shiny Charm).
-* Pokémon cry now and then: when they pop out, stop or look around. Cries get quieter with distance
-  and never overlap.
-* They're shown slightly larger than in battle, and tiny species get an extra boost.
-* Performance option: show them as 2D PC box icons instead of 3D models.
+### Following Pokémon
 
-## Requirements
+Paket `ultra_moon_1e982.zip` berisi `Gen7FieldFollower.3gx` untuk judul yang sama. Azahar memuat satu file 3GX per game. Simpan plugin yang ingin dinonaktifkan di luar folder judul. Build ini menyertakan pengikut tim dalam plugin encounter. Pilih **Party follower: ON** dan **Model limit: 2** atau **3**. Pokémon pertama di tim yang bukan Egg mengikuti jejak pemain. Implementasi ini memakai identitas model dari party dan berbagi slot dengan Pokémon liar. Fitur tambahan dari plugin mandiri seperti riding dan menu follower aslinya tidak termasuk. [Source dan lisensi Aqua](https://github.com/Aqua-0/Gen-VII-Follower-Pokemon/tree/354a1e1809c400dc1387d70eb7d22b0d44bbca45). [Pemilihan plugin dalam Azahar](https://github.com/azahar-emu/azahar/blob/2127.1/src/core/hle/service/plgldr/plgldr.cpp)
 
-* Pokémon Ultra Moon (`00040000001B5100`) **with the v1.2 update** ("Ver. 1.2" on the title
-  screen). Ultra Sun and the unpatched v1.0 are not supported yet.
-* An emulator with the **3GX plugin loader** turned on: Azahar or Citra (Emulation → Configure →
-  System), or Dekopon on Switch.
-* **New 3DS mode** is recommended. In Old 3DS mode there is only memory for 1 Pokémon at a time.
-  Dekopon: Settings → System → Console → New 3DS Mode (off by default).
-* Only one `.3gx` loads per game, so remove other plugins from the same folder.
+## Perilaku spawn
 
-## Install
+- Pool default mencakup 1.024 spesies bentuk dasar dari Gen 1–9, termasuk Pokémon asal Galar dan Paldea. Pool mengikuti ID v0.2, yaitu 1–1023 dan 1025. Terapagos (#1024) dilewati. Bentuk regional alternatif belum masuk pool. Opsi **Species pool: 1-807** membatasi spawn baru ke ID awal.
+- Spesies dipilih ketika Pokémon muncul. Tabel rumput lokal menentukan rentang level. Sentuhan membawa identitas spawn ke pembuatan encounter, termasuk spesies, bentuk, level, dan status shiny yang dipilih.
+- Default memakai dua slot model 3D untuk satu follower dan satu Pokémon liar, dengan suara Pokémon dimatikan. Batas satu slot memprioritaskan Pokémon liar. Tiga slot tersedia jika memori game mencukupi.
+- Mode 2D opsional membutuhkan `owe_icons.bin` di samping plugin. Buat dari RomFS Expansion sendiri dengan `python tools/make_icons.py "path/to/romfs/a/0/6/2" owe_icons.bin`. Mode 3D langsung memakai arsip model game.
 
-1. Download `OverworldEncounters.zip` from the [Releases](../../releases) page.
-2. In Azahar, use **File → Open Azahar Folder** and open `sdmc` (create it if it's missing).
-3. Copy the `luma` folder from the zip into `sdmc`, merging folders. You should end up with
-   `sdmc/luma/plugins/00040000001B5100/OverworldEncounters.3gx`.
-4. Fully restart the game. "Overworld Encounters ready" appears at the bottom of the top screen.
-5. For the 2D icon mode, put `owe_icons.bin` next to the plugin. It's made from your own game:
-   extract `romfs/a/0/6/2` (see `docs/RE_NOTES.md`) and run
-   `python3 tools/make_icons.py a/0/6/2 owe_icons.bin`. It isn't included here, since it's game
-   data.
+## Verifikasi
 
-## Menu
+Pemeriksaan offline mencocokkan 40 lokasi di executable, 16 lokasi di FieldRo, relokasi stub loader, dua bagian patch v0.2, dan tiga rangkaian instruksi pembuatan Pokémon battle. Sebanyak 33 lokasi executable bertepatan dengan ekspor bernama dari `static.crs`. Audit RomFS memeriksa rekaman personal dan header komponen model untuk 1.025 spesies serta mendekode 1.508 ikon. Uji pool mencakup seluruh indeks dan batas di luar rentang.
 
-Press **Select** in game to open the plugin menu:
+Uji C++ mencakup lawan pertama setelah randomisasi ulang, lawan tambahan, kondisi shiny dan biasa, serta pergerakan follower. Azahar Windows 2127.1 memuat plugin dengan overlay v0.2 dan membaca 1.508 ikon dari file opsional. Pada profil uji terpisah, executable Expansion tanpa v0.2 memicu penolakan sebelum pemasangan hook.
 
-| Option | |
-|---|---|
-| Overworld encounters | On by default. Off = vanilla random encounters. |
-| Pokemon cries | On by default. |
-| Pokemon display | 3D models (default) or 2D icons: the PC box icons, much lighter (no models, no extra memory). |
-| Big grass patches | Up to 5 Pokémon (default) or up to 3, lighter on performance. |
-| Debug overlay | Internal state on the top screen. |
-| Force spawn now | Spawns a Pokémon right away if you're in grass. |
+Kecocokan visual saat battle, perilaku follower, animasi, pergantian area, FPS, serta pemakaian memori pada **POCO F5 / Android 15** masih memerlukan pengujian di perangkat. Jika pelepasan sebuah model macet, log mencatat kondisi tersebut. Plugin mempertahankan blok yang masih digunakan dan menghentikan alokasi 3D baru sampai game ditutup.
 
-A log is written next to the plugin (`owe_log.txt`). Please attach it to bug reports.
+## Build dan pemeriksaan lokal
 
-## Known limitations
-
-* Pokémon wander slowly; they don't run away from you or chase you.
-* Small Pokémon can be partly hidden by very tall grass.
-* 2D icons are drawn on top of the picture, so they show through trees and other objects in front
-  of them, and they don't show on the right eye in 3D.
-* Battles start when you touch a Pokémon while walking (the game checks encounters on steps).
-* Water, caves and other encounter types (surfing, fishing, SOS calls) are unchanged.
-* Tested on emulators only, not on real hardware.
-
-## Building
-
-Linux, macOS or WSL with [devkitPro](https://devkitpro.org/wiki/Getting_Started) (devkitARM and
-libctru), `git` and `python3`:
+Build membutuhkan devkitARM, libctru, Git, Bash, dan Python 3. Framework dibangun dari commit yang dipin di `scripts/get_ctrpf.sh`.
 
 ```sh
-./scripts/get_ctrpf.sh   # once: downloads and builds CTRPluginFramework (pinned commit)
-./plugin/build.sh        # -> plugin/build/OverworldEncounters.3gx
+c++ -std=c++17 -fsyntax-only tests/expansion_species.cpp tests/encounter_identity.cpp
+c++ -std=c++17 tests/follower_trail.cpp -o /tmp/owe-follower-test && /tmp/owe-follower-test
+bash scripts/get_ctrpf.sh
+bash plugin/build.sh
+python3 tools/package_expansion.py
 ```
 
-`DEVKITPRO` defaults to `/opt/devkitpro`. GitHub Actions builds every push with the
-`devkitpro/devkitarm` container and attaches the zip to releases created from a tag (`v0.5`, …).
+Dengan salinan game milik sendiri, kedua pemeriksaan berikut membaca data secara lokal.
 
-## How it works
+```sh
+python3 tools/verify_expansion.py /path/to/v02/exefs/code.bin /path/to/extracted/romfs
+python3 tools/check_expansion_assets.py /path/to/UltraMoon_Expansion/romfs
+```
 
-* [`docs/DESIGN.md`](docs/DESIGN.md): architecture (hooks, spawning, wandering, cries, battles,
-  model memory, lifetime rules).
-* [`docs/RE_NOTES.md`](docs/RE_NOTES.md): every game address used, how each was found, and notes
-  for porting the idea to other games (Omega Ruby / Alpha Sapphire in particular).
-* [`tools/`](tools/): the reverse-engineering and test scripts.
-
-In short: the plugin reuses the game's own Totem / Poké Finder model system to show battle
-models in the field, reads the encounter table of the patch the player is in, and starts a normal
-wild battle with that Pokémon when you touch it.
-
-## Credits
-
-* [CTRPluginFramework](https://gitlab.com/thepixellizeross/ctrpluginframework) by The Pixellizer
-  Group (fetched at build time; its license is in `plugin/libctrpf/LICENSE.txt` after
-  `get_ctrpf.sh`).
-* devkitPro / libctru, the Luma3DS plugin loader, and the Azahar emulator team.
-
-## Disclaimer
-
-This is a fan project, not affiliated with or endorsed by Nintendo, Game Freak, Creatures Inc. or
-The Pokémon Company. No game code or data is included: you need your own copy of the game.
-
-## License
-
-[MIT](LICENSE)
+GitHub Actions membangun paket pada branch `dev/**` dan menyediakan ZIP sebagai artifact. Paket berisi plugin, petunjuk, lisensi, dan checksum. Proyek awal dan dokumentasi arsitekturnya berasal dari [PU-OverworldEncounters](https://github.com/faathark-ctrl/PU-OverworldEncounters). Catatan `docs/DESIGN.md` dan `docs/RE_NOTES.md` menjelaskan implementasi awal v1.2. Kode plugin memakai [lisensi MIT](LICENSE). [CTRPluginFramework](https://gitlab.com/thepixellizeross/ctrpluginframework) menggunakan lisensinya sendiri.

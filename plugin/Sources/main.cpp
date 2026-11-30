@@ -76,12 +76,11 @@ int main(void) {
     u16 ver = Process::GetVersion();
     Log("OWE start tid=%016llX ver=%u", tid, ver);
 
-    PluginMenu *menu = new PluginMenu("Overworld Encounters", 0, 6, 0,
-        "Visible wild Pokemon in tall grass (Sword/Shield style).\n"
-        "Random grass encounters are replaced by Pokemon you can see and touch.");
+    PluginMenu *menu = new PluginMenu("Overworld Encounters", 0, 7, 0,
+        "Ultra Moon v1.0 / Expansion 1.42 / Randomizer v0.2.\n"
+        "Walk into a visible wild Pokemon in the grass to start a battle.");
     menu->SynchronizeWithFrame(true);
 
-    OWE::Icons_Init();
 #ifdef OWE_TEST_OVERLAY
     OSD::Run(OWE::Icons_Draw);
 #endif
@@ -101,30 +100,48 @@ int main(void) {
 #endif
 #endif
     if (!Owe::Init(tid, ver)) {
-        Log("unsupported game/version");
-        OSD::Notify("Overworld Encounters: unsupported game version", Color::Red);
-    } else {
-        OSD::Notify("Overworld Encounters ready");
+        Log("Required game build or plugin hooks unavailable");
+        OSD::Notify("OWE inactive: check owe_log.txt", Color::Red);
+        *menu += new MenuEntry("Compatibility check failed", nullptr, [](MenuEntry *) {
+            MessageBox("This plugin needs Ultra Moon v1.0, Expansion 1.42 and Dynamic Randomizer v0.2. See owe_log.txt.")();
+        });
+        menu->Run();
+        delete menu;
+        return 0;
     }
+    OSD::Notify("OWE loaded. Enable encounters in SELECT.");
 
-    *menu += new MenuEntry("Overworld encounters: ON", nullptr, ToggleEnabled,
+    *menu += new MenuEntry("Overworld encounters: OFF", nullptr, ToggleEnabled,
         "ON: wild Pokemon appear in tall grass and random grass encounters are disabled.\n"
-        "OFF: vanilla behaviour.");
+        "OFF: the installed randomizer handles encounters.");
+    *menu += new MenuEntry("Party follower: ON", nullptr, [](MenuEntry *e) {
+        Owe::Cfg().partyFollower = !Owe::Cfg().partyFollower;
+        e->Name() = Owe::Cfg().partyFollower ? "Party follower: ON" : "Party follower: OFF";
+    }, "Show your lead party Pokemon in the field while overworld encounters are enabled.");
     *menu += new MenuEntry("Pokemon display: 3D models", nullptr, [](MenuEntry *e) {
+        if (!Owe::Cfg().iconMode && !Icons_Available()) {
+            MessageBox("2D mode needs a valid owe_icons.bin and a compatible field camera. See owe_log.txt.")();
+            return;
+        }
         Owe::Cfg().iconMode = !Owe::Cfg().iconMode;
         if (Owe::Cfg().iconMode) OSD::Run(OWE::Icons_Draw); else OSD::Stop(OWE::Icons_Draw);
         e->Name() = Owe::Cfg().iconMode ? "Pokemon display: 2D icons (performance)" : "Pokemon display: 3D models";
     }, "3D models: the Pokemon's own animated model.\n"
        "2D icons: its PC box icon instead - much lighter (no models, no extra memory).\n"
        "Needs owe_icons.bin next to the plugin.");
-    *menu += new MenuEntry("Pokemon cries: ON", nullptr, [](MenuEntry *e) {
+    *menu += new MenuEntry("Pokemon cries: OFF (Expansion default)", nullptr, [](MenuEntry *e) {
         Owe::Cfg().cries = !Owe::Cfg().cries;
         e->Name() = Owe::Cfg().cries ? "Pokemon cries: ON" : "Pokemon cries: OFF";
     }, "Now and then a Pokemon in the grass calls out (rarely).");
-    *menu += new MenuEntry("Big grass patches: up to 5 Pokemon", nullptr, [](MenuEntry *e) {
-        Owe::Cfg().maxModels = Owe::Cfg().maxModels == 5 ? 3 : 5;
-        e->Name() = Owe::Cfg().maxModels == 5 ? "Big grass patches: up to 5 Pokemon" : "Big grass patches: up to 3 Pokemon";
-    }, "5: livelier big patches. 3: lighter on performance.\n(Old 3DS mode only has memory for 1 at a time.)");
+    *menu += new MenuEntry("Model limit: 2", nullptr, [](MenuEntry *e) {
+        int &limit = Owe::Cfg().maxModels;
+        limit = limit % 3 + 1;
+        e->Name() = Utils::Format("Model limit: %d", limit);
+    }, "Two slots allow a follower and a wild Pokemon. One uses less memory. Three allows an extra model if memory is available.");
+    *menu += new MenuEntry("Species pool: Expansion", nullptr, [](MenuEntry *e) {
+        Owe::Cfg().expansionPool = !Owe::Cfg().expansionPool;
+        e->Name() = Owe::Cfg().expansionPool ? "Species pool: Expansion" : "Species pool: 1-807";
+    }, "Expansion: Gen 1-9 base forms supported by the v0.2 pool. Changes apply to new spawns.");
     *menu += new MenuEntry("Debug overlay: OFF", nullptr, ToggleDebug, "Shows internal state on the top screen.");
     *menu += new MenuEntry("Force spawn now (debug)", nullptr, [](MenuEntry *) {
         Owe::Cfg().debugForceSpawn = true;

@@ -69,29 +69,78 @@ struct Offsets {
     u32 PokeModel_GetMotionCollision; // PokeTool::PokeModel::GetMotionCollision(AABB*) (current motion)
     u32 Sound_ChangeVoicePitch;      // Sound::ChangeVoicePitch(u8 channel, float)
     u32 Sound_IsVoiceFinished;       // Sound::IsVoiceFinished(u8 channel)
+    u32 SceneRenderPath_SetCamera;
+    u32 PokeIcon_GetIndex;
+    u32 RoManager_StartModule;
+    u32 PokeParty_GetMemberCount;
+    u32 PokeParty_GetMember;
+    u32 Core_IsNull;
+    u32 Core_IsEgg;
+    u32 PokeTool_GetSimpleParam;
 };
 
-// Ultra Moon / Ultra Sun v1.2 (title version 2080) - the version the user plays.
-static const Offsets kUSUM_1_2 = {
-    "USUM 1.2",
-    0x001048B4, 0x00361724, 0x003617B0, 0x001052E8, 0x00107374,
-    0x004C37BC, 0x0042B4E0, 0x0042B710, 0x0042C9D0, 0x0042B434,
-    0x0044A9D4, 0x003A646C, 0x004C678C,
-    0x003A8584, 0x00320C4C,
-    0x00279FC0,
-    0x003239F4, 0x00322CB0, 0x004AF138, 0x00322C38,
-    0x0034DFCC,
-    0x004B5474, 0x004B54E8, 0x003A9944,
-    0x0010F528,
-    0x00007F3C,
-    0x00075488, 0x000256B4, 0x00073C08,
-    0x00007FCC, 0x00007210, 0x00007104, 0x00007E08, 0x00007F3C, 0x000071AC, 0x000086AC, 0x00007DB0, 0x0044BC18, 0x00445298,
-    0x00006F0C, 0x00006C1C, 0x00006EF0, 0x00072974,
-    0x0044A940,
-    0x00008754,
-    0x003BF630, 0x003BDDD0, 0x00671AEC,
-    0x0044B040,
-    0x003BDA5C, 0x003BD848,
+// Ultra Moon v1.0 with Expansion 1.42 and Dynamic Randomizer v0.2.
+static const Offsets kUSUM_Expansion_1_0 = {
+    "Ultra Moon v1.0 / Expansion 1.42 / Randomizer v0.2",
+    0x001048B4, // GameManager_GetInstance
+    0x0036082C, // Heap_CreateHeap
+    0x003608B8, // Heap_DeleteHeap
+    0x001052E8, // Heap_CreateFromBuffer
+    0x00107374, // Heap_GetHeapByHeapId
+    0x004C1AD4, // BaseModel_GetPosition
+    0x00429C80, // BaseModel_SetPositionF
+    0x00429EB0, // BaseModel_SetRotationF
+    0x0042B170, // BaseModel_SetScaleF
+    0x00429BD4, // BaseModel_SetVisible
+    0x00448EA4, // PokeModel_ChangeAnimation
+    0x003A50F0, // GetAlolaTimeZone
+    0x004C4AA4, // MyItem_GetItemNum
+    0x003A7178, // PokeSet_SetupMons
+    0x00320528, // InitialSpec_Normalize
+    0x00279EA0, // nngxGetPhysicalAddr
+    0x003232D0, // Core_IsRare
+    0x0032258C, // Core_BeginAccess
+    0x004AD590, // Core_GetBlockA
+    0x00322514, // Core_EndAccess
+    0x0034D104, // RoManager_DisposeModule
+    0x004B382C, // BinLinker_GetDataMax
+    0x004B38A0, // BinLinker_GetData
+    0x003A8538, // Attribute_IsGrass
+    0x0010F520, // Static_FieldRoStubWord
+    0x00007F3C, // FR_StubTarget
+    0x0007511C, // FR_EncountCheck
+    0x00025518, // FR_EventCheckFrame
+    0x0007398C, // FR_Raycast
+    0x00007FCC, // FR_TMF_Initialize
+    0x00007210, // FR_TMF_IsInitialized
+    0x00007104, // FR_TMF_CreateHeapPool
+    0x00007E08, // FR_TMF_CreateModel
+    0x00007F3C, // FR_TMF_DeleteModel
+    0x000071AC, // FR_TMF_TermRequest
+    0x000086AC, // FR_TMF_IsTermDone
+    0x00007DB0, // FR_TMF_TermFinal
+    0x0044A0E8, // PokeModel_CanDelete
+    0x0044380C, // PokeModelSystem_CreatePokeModelHeap
+    0x00006F0C, // FR_TM_IsLoaded
+    0x00006C1C, // FR_TM_Setup
+    0x00006EF0, // FR_TM_SetAmbient
+    0x000726F8, // FR_TM_SetVisible
+    0x00448E10, // PokeModel_IsAvailableAnimation
+    0x00008754, // FR_TMF_Destructor
+    0x003BE194, // Sound_PlayVoice
+    0x003BC934, // Sound_ChangeVoiceVolume
+    0x0066FAEC, // Sound_VoiceTable
+    0x00449510, // PokeModel_GetMotionCollision
+    0x003BC5DC, // Sound_ChangeVoicePitch
+    0x003BC3C8, // Sound_IsVoiceFinished
+    0x0033F098, // SceneRenderPath_SetCamera
+    0x0030C88C, // PokeIcon_GetIndex
+    0x0034D010, // RoManager_StartModule
+    0x004AFBC0, // PokeParty_GetMemberCount
+    0x004AFF48, // PokeParty_GetMember
+    0x004AEE38, // Core_IsNull
+    0x004AEDE0, // Core_IsEgg
+    0x00441AF0, // PokeTool_GetSimpleParam
 };
 
 } // namespace OWE

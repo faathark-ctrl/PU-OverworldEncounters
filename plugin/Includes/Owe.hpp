@@ -5,7 +5,9 @@
 namespace OWE {
 
 struct Config {
-    bool  enabled         = true;
+    bool  partyFollower   = true;    // display the lead party Pokemon while encounters are enabled
+    bool  enabled         = false;   // explicit activation for experimental Expansion port
+    bool  expansionPool   = true;    // use the Expansion species pool
     bool  debugForceSpawn = false;
     bool  iconMode        = false;   // performance option: 2D box icons instead of 3D models
     int   debugSpecies = 0;          // >0: every spawn is this species (testing)
@@ -14,7 +16,6 @@ struct Config {
     bool  debugNearSpawn  = false;   // testing aid: spawn right in front of the player
     bool  debugAlwaysShiny = false;  // testing aid: every spawned Pokemon is shiny
     bool  debugAutoBattle  = false;  // testing aid: start battles by itself (stress test)
-    bool  debugSkipTeardown = false; // testing aid: start battles with the model system still running
     int   maxPerPatchSmall = 2;      // small patches: 1-2 Pokemon
     int   maxPerPatchMedium = 3;     // medium patches: 2-3 Pokemon
     int   maxPerPatchLarge = 5;      // large patches: 3-5 Pokemon
@@ -49,7 +50,7 @@ struct Config {
     int   lifeMaxFrames    = 30 * 22;
     int   popFrames        = 15;     // grow-in / shrink-out duration
     int   respawnDelay     = 30 * 2;
-    int   maxModels        = 5;        // simultaneous Pokemon (menu: 5 or 3; also limited by memory)
+    int   maxModels        = 2;        // shared capacity for wild models and the party follower
     int   perModelHeap     = 0x340000; // memory per Pokemon model: the game's own default for these
                                        // models. 0x240000 (v0.5) froze the game on species with big
                                        // models/animated textures (e.g. Alolan Grimer).
@@ -70,7 +71,6 @@ struct Debug {
 namespace Owe {
     bool    Init(u64 titleId, u16 version);
     void    Shutdown();
-    void    Poll();
     u32     FieldRoBase();
     Config &Cfg();
     Debug  &Dbg();
@@ -79,7 +79,8 @@ namespace Owe {
 void Log(const char *fmt, ...);
 
 // Camera.cpp: field camera capture (2D icon mode).
-void Camera_Init();
+bool Camera_Init(u32 address);
+void Camera_Shutdown();
 void Camera_Tick();
 void Camera_DumpForTest(float x, float y, float z);
 
@@ -93,8 +94,10 @@ struct IconDraw {
 };
 int  Owe_GetIconDraws(IconDraw *out, int max);
 bool Owe_FieldActive();                       // the field ran a frame in the last ~100 ms
-bool Icons_Load(int slot, int species, int form);
-void Icons_Init();
+bool Icons_Load(int slot, int species, int form, int sex = 0);
+void Icons_Init(u32 address);
+bool Icons_Available();
+void Icons_Disable();
 bool Icons_Draw(const CTRPluginFramework::Screen &screen);
 bool Camera_Project(float x, float y, float z, float &sx, float &sy, float &ppu, float vdir[3]);
 
